@@ -102,6 +102,11 @@ public final class ControlifyBridge {
 			added = entity;
 			access.threedspad$onControllerConnected(entity, true);
 			controller = entity;
+			// PlayStation habits: sneak is a toggle (it sits on the D-pad), sprint is held (A).
+			if (ThreeDSPadClient.forceToggles()) {
+				entity.settings().generic.toggleSneak = true;
+				entity.settings().generic.toggleSprint = false;
+			}
 		} catch (Throwable t) {
 			ThreeDSPadClient.LOGGER.error("Could not register the 3DS with Controlify", t);
 			if (added != null) {

@@ -17,6 +17,12 @@ public final class ThreeDSPadClient implements ClientModInitializer {
 	public static final Logger LOGGER = LoggerFactory.getLogger("Controlcraft3DS");
 
 	private static Link link;
+	private static boolean forceToggles = true;
+
+	/** False when the config says "toggles=controlify": then Controlify's own toggle sneak / sprint settings apply. */
+	static boolean forceToggles() {
+		return forceToggles;
+	}
 
 	/** The live link, or null if the socket could not be opened. */
 	public static Link link() {
@@ -28,6 +34,7 @@ public final class ThreeDSPadClient implements ClientModInitializer {
 		javax.imageio.ImageIO.setUseCache(false); // decode textures in memory, not through temp files
 		try {
 			Properties config = readConfig();
+			forceToggles = !"controlify".equalsIgnoreCase(config.getProperty("toggles", "").trim());
 			String ip = System.getProperty("threedspad.ip", config.getProperty("ip", ""));
 			link = new Link(ip, Pairing.parse(config.getProperty("pair")));
 		} catch (IOException e) {

@@ -32,7 +32,7 @@ Download the files from the [latest release](../../releases/latest).
 **PC**
 
 1. Install Fabric Loader, Fabric API and Controlify for Minecraft 26.3 if you have not already.
-2. Put `controlcraft3ds-1.2.0.jar` in your `.minecraft/mods` folder.
+2. Put `controlcraft3ds-1.3.0.jar` in your `.minecraft/mods` folder.
 
 **3DS** (either way)
 
@@ -60,20 +60,21 @@ whether Java may use the network: allow it for private networks.
 
 ## Controls
 
-These are the defaults, based on Minecraft: New Nintendo 3DS Edition. Change them in Controlify's settings like any controller.
+These are the defaults. The face buttons sit where they do on a PlayStation 4 controller (B is Cross, A is Circle, Y is Square, X is Triangle), except that A sprints. Change them in Controlify's settings like any controller.
 
 | 3DS | Minecraft |
 | --- | --- |
 | Circle pad / C-stick | Move / look |
-| A | Jump (confirm in menus) |
-| B | Sprint (back in menus) |
-| X | Inventory |
-| Y | Drop one item; hold to keep dropping, faster the longer you hold |
+| B (bottom) | Jump (confirm in menus) |
+| A (right) | Sprint while held (back in menus) |
+| X (top) | Inventory |
+| Y (left) | Drop one item; hold to keep dropping, faster the longer you hold |
 | R / L | Attack-destroy / use item-place block |
 | ZR / ZL | Next / previous hotbar slot |
-| D-pad up / down | Chat / sneak |
-| D-pad left / right | Pick block / radial menu |
+| D-pad down | Sneak (press once to sneak, again to stand up) |
+| D-pad right / left / up | Chat / pick block / radial menu |
 | START | Pause |
+| SELECT | Nothing by default (free to bind) |
 | Touch "Perspective", "Swap hands" | Change perspective / swap hands (they stand in for stick clicks) |
 | Touch "Chat" | Opens the 3DS keyboard; OK sends the line as chat (start it with / for a command) |
 | Drag an item to another slot | Moves it there (swaps if the slot is taken) |
@@ -86,6 +87,8 @@ These are the defaults, based on Minecraft: New Nintendo 3DS Edition. Change the
 | In menus: tap a world or server | Selects it; tap it again to join |
 | In menus: drag | Scrolls; on a slider, moves it |
 | In menus: tap a text box | Opens the 3DS keyboard |
+
+Sneak is a toggle and sprint is held, whatever Controlify's own "toggle sneak / toggle sprint" switches say. To let those switches decide instead, add `toggles=controlify` to `config/threedspad.properties`.
 
 ## Things to know
 
@@ -116,7 +119,7 @@ Controlify, which is not redistributed here: download
     cd mod
     gradlew build
 
-The built mod is `mod/build/libs/controlcraft3ds-1.2.0.jar`. `gradlew runClientGameTest` launches the game with a simulated 3DS and checks
+The built mod is `mod/build/libs/controlcraft3ds-1.3.0.jar`. `gradlew runClientGameTest` launches the game with a simulated 3DS and checks
 the whole PC side: link, Controlify controller, glyphs, bindings, map,
 inventory, icons, touch actions, menus, text entry, joining a world and the skin.
 
