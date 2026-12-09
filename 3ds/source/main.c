@@ -113,19 +113,44 @@ static u64 lastActivity = 0;                   // last key / stick / touch / inp
 // needs one when it takes over. Holding ours open for the whole run left the
 // HOME Menu blocked waiting for a slot while we were suspended waiting for
 // the HOME Menu - a deadlock only a forced power-off got out of.
-static void lcdPower(bool on)
+//
+// The open never waits: with no free slot srv would otherwise block until one
+// is released, which (inside the APT hook, or on exit while the HOME Menu is
+// in front) is the same deadlock again. It fails instead and is retried.
+static bool lcdOpen(void)
 {
-	if (!lcdAvailable || R_FAILED(gspLcdInit())) return;
-	if (on) GSPLCD_PowerOnBacklight(GSPLCD_SCREEN_BOTH);
-	else    GSPLCD_PowerOffBacklight(GSPLCD_SCREEN_BOTH);
+	srvSetBlockingPolicy(true);         // true = fail at once instead of waiting
+	Result rc = gspLcdInit();
+	srvSetBlockingPolicy(false);
+	return R_SUCCEEDED(rc);
+}
+
+// Is the service there at all? Asked at launch and again every few seconds
+// while the answer is no (the slot may just have been busy).
+static void lcdProbe(void)
+{
+	if (!lcdOpen()) return;
 	gspLcdExit();
+	lcdAvailable = true;
+}
+
+// Returns false if the backlights were NOT switched (no session right now).
+static bool lcdPower(bool on)
+{
+	if (!lcdOpen()) return false;
+	Result rc = on ? GSPLCD_PowerOnBacklight(GSPLCD_SCREEN_BOTH)
+	               : GSPLCD_PowerOffBacklight(GSPLCD_SCREEN_BOTH);
+	gspLcdExit();
+	if (R_FAILED(rc)) return false;
+	lcdAvailable = true;
+	return true;
 }
 
 static void setBacklight(bool on)
 {
 	if (!lcdAvailable) return;
 	if (backlightOn == on && !backlightResync) return;
-	lcdPower(on);
+	if (!lcdPower(on)) return;          // state unchanged: the next pass tries again
 	backlightOn = on;
 	backlightResync = false;
 }
@@ -182,8 +207,9 @@ static void aptCallback(APT_HookType hook, void *param)
 	if (hook == APTHOOK_ONSUSPEND || hook == APTHOOK_ONEXIT || hook == APTHOOK_ONWAKEUP) {
 		// Only touch gsp::Lcd if we actually switched the backlights off, and
 		// never keep the session (see lcdPower).
-		if (!backlightOn || backlightResync) lcdPower(true);
-		backlightOn = true;
+		// If it cannot be had right now, backlightOn stays false and the main
+		// loop switches them on once we are back.
+		if ((!backlightOn || backlightResync) && lcdPower(true)) backlightOn = true;
 	}
 	if (hook == APTHOOK_ONRESTORE || hook == APTHOOK_ONWAKEUP) {
 		backlightResync = true;
@@ -624,8 +650,7 @@ int main(void)
 	}
 
 	// Probe only: the session must not stay open (see lcdPower).
-	lcdAvailable = R_SUCCEEDED(gspLcdInit());
-	if (lcdAvailable) gspLcdExit();
+	lcdProbe();
 	aptHookCookie aptCookie;
 	aptHook(&aptCookie, aptCallback, NULL);
 
@@ -677,6 +702,7 @@ int main(void)
 			lastBattery = now;
 			battery = readBattery(ptmuOk);
 			ui_set_battery(&ui, battery);
+			if (!lcdAvailable) lcdProbe();  // busy at launch: backlight control comes back
 		}
 
 		if (connected && now - lastHello > HELLO_TIMEOUT_MS) disconnect(now);
@@ -826,8 +852,10 @@ int main(void)
 	sendNeutral(8000000LL);             // nothing stays pressed on the PC
 	aptUnhook(&aptCookie);
 	cache_flush(&cache, &ui);
-	backlightResync = true;
-	setBacklight(true);
+	// Only if we left them off ourselves (ONEXIT normally did this already):
+	// when the app is closed from the HOME Menu the screens are lit and
+	// gsp::Lcd is none of our business.
+	if (!backlightOn) lcdPower(true);
 	gfxSet3D(false);
 	if (sock >= 0) close(sock);
 	socExit();
