@@ -71,6 +71,8 @@
 #define PCADDR_FILE      "sdmc:/3ds/controlcraft3ds/pc.txt"
 #define FIND_PORT        8890       // the mod listens here for "3DSF" (an address typed on the 3DS)
 #define FIND_MS          1000
+#define FIND_SLOW_MS     10000   // after FIND_FAST_MS untouched on the waiting screen
+#define FIND_FAST_MS     30000
 #define PEEK_MS          10000      // bottom screen set to Off: a touch shows it this long
 #define DIM_PERCENT      30         // dimmed backlight, % of the user's brightness
 #define LED_FLASH_MS     1200       // a hit's flash, before the effect colours come back
@@ -99,7 +101,6 @@ static u8 botShown[UI_BOT_W * UI_BOT_H * 3];   // what the bottom LCD currently 
 static volatile bool botShownValid = false;
 
 static bool lcdAvailable = false;
-static bool backlightOn = true;                // both screens' state, as last set
 static bool topLit = true, botLit = true;
 static u32 brightTop = 0, brightBot = 0;       // the user's brightness (raw), 0 = unknown
 static bool dimmed = false;
@@ -138,7 +139,6 @@ static void setBacklights(bool top, bool bot)
 	}
 	topLit = top;
 	botLit = bot;
-	backlightOn = top && bot;
 	backlightResync = false;
 }
 
@@ -147,11 +147,18 @@ static void setBacklight(bool on)
 	setBacklights(on, on);
 }
 
-// Dimmed: both screens at DIM_PERCENT of the brightness they had at launch.
+// Dimmed: both screens at DIM_PERCENT of the user's brightness, read just
+// before dimming (it may have been changed in the HOME menu meanwhile) and
+// put back when the screens are used again.
 static void setDim(bool dim)
 {
 	if (!lcdAvailable || dim == dimmed) return;
 	dimmed = dim;
+	if (dim) {
+		u32 t, b;
+		if (R_SUCCEEDED(GSPLCD_GetBrightness(GSPLCD_SCREEN_TOP, &t)) && t) brightTop = t;
+		if (R_SUCCEEDED(GSPLCD_GetBrightness(GSPLCD_SCREEN_BOTTOM, &b)) && b) brightBot = b;
+	}
 	if (brightTop) GSPLCD_SetBrightnessRaw(GSPLCD_SCREEN_TOP, dim ? (brightTop * DIM_PERCENT / 100 > 0x10 ? brightTop * DIM_PERCENT / 100 : 0x10) : brightTop);
 	if (brightBot) GSPLCD_SetBrightnessRaw(GSPLCD_SCREEN_BOTTOM, dim ? (brightBot * DIM_PERCENT / 100 > 0x10 ? brightBot * DIM_PERCENT / 100 : 0x10) : brightBot);
 }
@@ -230,7 +237,7 @@ static void aptCallback(APT_HookType hook, void *param)
 	if (hook == APTHOOK_ONSUSPEND || hook == APTHOOK_ONSLEEP || hook == APTHOOK_ONEXIT || hook == APTHOOK_ONWAKEUP) {
 		setDim(false);                  // the HOME menu gets the user's brightness
 		if (lcdAvailable) GSPLCD_PowerOnBacklight(GSPLCD_SCREEN_BOTH);
-		backlightOn = topLit = botLit = true;
+		topLit = botLit = true;
 	}
 	if (hook == APTHOOK_ONRESTORE || hook == APTHOOK_ONWAKEUP) {
 		backlightResync = true;
@@ -294,16 +301,25 @@ static void blitRect(gfxScreen_t screen, gfx3dSide_t side, const u8 *src, int w,
 static bool redraw(u64 now, bool force, bool topOn, bool botOn)
 {
 	static u64 lastTop = 0, lastBot = 0;
-	// The inventory on the top screen follows the bottom screen's changes
-	// (selection, drag), the map on the bottom one follows the top's (STATE).
-	if (ui_top_shows_inventory(&ui) && ui.dirtyBot) ui.dirtyTop = 1;
-	if (ui_bottom_shows_map(&ui) && ui.dirtyTop) ui.dirtyBot = 1;
-	u64 botFrame = ui_bottom_shows_map(&ui) ? TOP_FRAME_MS : BOT_FRAME_MS;
-	bool top = topOn && ui.dirtyTop && (force || now - lastTop >= TOP_FRAME_MS);
-	bool bot = botOn && ui.dirtyBot && (force || now - lastBot >= botFrame);
+	static bool needTop = true, needBot = true;
+	// ui.c's dirty flags say what changed: dirtyTop = map / overview content
+	// (STATE, chunks), dirtyBot = inventory and touch UI. Each change is taken
+	// once and sent to the screens that show it: the inventory on the top
+	// screen follows the inventory changes, the map on the bottom one follows
+	// the map changes. A screen that is not drawn (off) keeps its own flag
+	// without passing it on, so nothing bounces between the two.
+	bool topInv = ui_top_shows_inventory(&ui), botMap = ui_bottom_shows_map(&ui);
+	if (ui.dirtyTop) needTop = true;
+	if (ui.dirtyBot) needBot = true;
+	if (ui.dirtyBot && topInv) needTop = true;
+	if (ui.dirtyTop && botMap) needBot = true;
+	ui.dirtyTop = ui.dirtyBot = 0;
+	u64 botFrame = botMap ? TOP_FRAME_MS : BOT_FRAME_MS;
+	bool top = topOn && needTop && (force || now - lastTop >= TOP_FRAME_MS);
+	bool bot = botOn && needBot && (force || now - lastBot >= botFrame);
 	if (top) {
 		bool stereo = stereoQ > 0;
-		ui.dirtyTop = 0;
+		needTop = false;
 		lastTop = now;
 		if (gfxIs3D() != stereo) gfxSet3D(stereo);   // slider at 0: barrier off
 		if (stereo) {
@@ -324,7 +340,7 @@ static bool redraw(u64 now, bool force, bool topOn, bool botOn)
 		int x0 = 0, y0 = 0, x1 = UI_BOT_W - 1, y1 = UI_BOT_H - 1;
 		bool full = !botShownValid;
 		botShownValid = true;
-		ui.dirtyBot = 0;
+		needBot = false;
 		lastBot = now;
 		ui_draw_bottom(&ui, botBuf);
 		if (full || ui_diff_rect(botBuf, botShown, UI_BOT_W, UI_BOT_H, &x0, &y0, &x1, &y1)) {
@@ -832,6 +848,8 @@ int main(void)
 			// No game heard for a while: the help screen offers to type the PC's address.
 			touchPosition tp;
 			hidTouchRead(&tp);
+			// the touch that lights a dark waiting screen only lights it
+			if ((keys & KEY_TOUCH) && now - lastActivity >= WAIT_DARK_MS) ui.touchWas = 1;
 			if (ui_waiting_touch(&ui, (keys & KEY_TOUCH) != 0, tp.px, tp.py)) {
 				askPcAddress(&in);
 				now = osGetTime();
@@ -842,7 +860,9 @@ int main(void)
 				ui.touchWas = 1;                // the stylus must lift first
 			}
 			// ... and asks that PC to say hello to us directly (port 8890)
-			if (findAddr.sin_addr.s_addr && sock >= 0 && now - lastFind >= FIND_MS) {
+			// (once a second at first, then every 10 s so a PC that is off does not keep the radio busy)
+			u64 findEvery = now - lastActivity < FIND_FAST_MS ? FIND_MS : FIND_SLOW_MS;
+			if (findAddr.sin_addr.s_addr && sock >= 0 && now - lastFind >= findEvery) {
 				lastFind = now;
 				sendto(sock, "3DSF", 4, 0, (const struct sockaddr *)&findAddr, sizeof(findAddr));
 			}
@@ -885,6 +905,7 @@ int main(void)
 					now = osGetTime();
 					lastHello = now;            // we were blocked; the PC was told (bit3)
 					lastSend = 0;
+					lastTouch = now;            // typing was use: no dim / dark on return
 					ui_keyboard_done(&ui, now);
 					int len = utf8Fit(typed, UI_CHAT_MAX_TEXT);
 					if (ok && len > 0) {        // cancelled or empty: nothing is sent
@@ -911,6 +932,7 @@ int main(void)
 					now = osGetTime();
 					lastHello = now;
 					lastSend = 0;
+					lastTouch = now;
 					ui_keyboard_done(&ui, now);
 					int len = utf8Fit(typed, UI_WP_MAX_NAME);
 					if (ok && len > 0) {
@@ -931,6 +953,7 @@ int main(void)
 					now = osGetTime();
 					lastHello = now;            // we were blocked; the PC was told (bit3)
 					lastSend = 0;               // report "keyboard closed" right away
+					lastTouch = now;
 					ui_keyboard_done(&ui, now);
 					if (ok) {
 						UiAction textAct = {.type = UI_ACT_MENU_TEXT, .a = (u8)kbItem, .item = (u16)kbItem, .layout = kbLayout};
@@ -954,6 +977,8 @@ int main(void)
 			in.touchX  = touching && !mod ? touch.px : 0;
 			in.touchY  = touching && !mod ? touch.py : 0;
 			in.soft    = mod ? ui_soft_bits(&ui) : 0;   // incl. bit2 = battery saver
+			// both screens dark (as last set): the PC can stop the map and inventory streams
+			if (mod && lcdAvailable && !topLit && !botLit && !ui.saver) in.soft |= UI_SOFT_DARK;
 			in.battery = battery;
 
 			bool changed = differs(&in, &sent);

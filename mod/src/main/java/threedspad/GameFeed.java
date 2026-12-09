@@ -152,10 +152,15 @@ public final class GameFeed {
 		if (tick % 2 == 0) sendState(player, level, protocol);
 		menu.tick(mc, tick, protocol);
 		if (protocol >= 4) containers.tick(mc, tick);
-		if (protocol >= 4 && player != null && Settings.get().waypoints) waypoints.tick(player, tick);
+		// Both 3DS screens dark (idle or set to Off): no map, inventory or waypoints until one lights up.
+		// The feeds mirror what the 3DS holds, so they carry on from where they stopped.
+		boolean dark = (link.input().soft() & PadInput.SOFT_DARK) != 0;
+		if (protocol >= 4 && !dark && player != null && Settings.get().waypoints) waypoints.tick(player, tick);
 		if (player != null && level != null) {
-			map.tick(level, player, epoch, tick);
-			inventory.tick(player, tick);
+			if (!dark) {
+				map.tick(level, player, epoch, tick);
+				inventory.tick(player, tick);
+			}
 			inventory.dropTick(mc, player, (link.input().soft() & PadInput.SOFT_DROP) != 0, bridge.dropHeld());
 		}
 	}

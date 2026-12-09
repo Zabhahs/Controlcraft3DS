@@ -87,13 +87,13 @@ public final class Link {
 		}
 	}
 
-	/** The protocol version both sides speak: 3 for an older 3DS app, which gets no protocol 4 packets. */
 	/** The address a 3DS last sent a find packet from, while that is fresh; null otherwise. */
 	public InetAddress foundAddress() {
 		InetAddress found = findTarget;
 		return found != null && now() - findMs < FIND_MS ? found : null;
 	}
 
+	/** The protocol version both sides speak: 3 for an older 3DS app, which gets no protocol 4 packets. */
 	public int protocol() {
 		return peer == null ? 3 : Math.min(padVersion, PROTOCOL);
 	}

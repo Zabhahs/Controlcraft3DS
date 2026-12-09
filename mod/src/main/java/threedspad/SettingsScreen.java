@@ -3,6 +3,7 @@ package threedspad;
 import java.util.ArrayList;
 
 import dev.isxander.yacl3.api.ConfigCategory;
+import dev.isxander.yacl3.api.LabelOption;
 import dev.isxander.yacl3.api.ListOption;
 import dev.isxander.yacl3.api.Option;
 import dev.isxander.yacl3.api.OptionDescription;
@@ -78,8 +79,13 @@ public final class SettingsScreen {
 						.build())
 				.build();
 
+		java.net.InetAddress caller = ThreeDSPadClient.link() == null ? null : ThreeDSPadClient.link().foundAddress();
 		ConfigCategory connection = ConfigCategory.createBuilder()
 				.name(Component.literal("Connection"))
+				// What to type on the 3DS ("Enter PC address" on its waiting screen) when discovery is blocked.
+				.option(LabelOption.create(Component.literal("This PC's address: " + lanAddresses())))
+				.option(LabelOption.create(Component.literal(caller == null ? "No 3DS is calling this PC by its address"
+						: "A 3DS at " + caller.getHostAddress() + " is calling this PC by its address")))
 				.option(Option.<String>createBuilder()
 						.name(Component.literal("3DS address"))
 						.description(OptionDescription.of(Component.literal("Leave empty: the 3DS is found automatically. On networks "
@@ -100,6 +106,22 @@ public final class SettingsScreen {
 				.save(s::save)
 				.build()
 				.generateScreen(parent);
+	}
+
+	/** The PC's IPv4 addresses on its local networks (the ones a 3DS on the same Wi-Fi can reach). */
+	static String lanAddresses() {
+		java.util.List<String> found = new ArrayList<>();
+		try {
+			for (java.net.NetworkInterface nif : java.util.Collections.list(java.net.NetworkInterface.getNetworkInterfaces())) {
+				if (!nif.isUp() || nif.isLoopback() || nif.isVirtual()) continue;
+				for (java.net.InetAddress a : java.util.Collections.list(nif.getInetAddresses())) {
+					if (a instanceof java.net.Inet4Address && a.isSiteLocalAddress()) found.add(a.getHostAddress());
+				}
+			}
+		} catch (java.net.SocketException | RuntimeException e) {
+			return "unknown";
+		}
+		return found.isEmpty() ? "none found (not on a local network?)" : String.join(", ", found);
 	}
 
 	private static Option<Boolean> bool(String name, String description, boolean def, java.util.function.Supplier<Boolean> get,

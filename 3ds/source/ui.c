@@ -441,6 +441,7 @@ void ui_default_settings(UiSettings *set)
 }
 
 static void disc_reset(UiState *s);
+static int in_world(const UiState *s);
 
 void ui_init(UiState *s)
 {
@@ -1171,7 +1172,7 @@ static void menu_swap(UiState *s)
 {
 	int wasOpen = s->menuOpen, oldFocus = s->menuFocus;
 	uint16_t oldLayout = s->menu.layout;
-	int wasMap = ui_top_is_map(s);
+	int wasWorld = in_world(s);
 
 	memcpy(&s->menu, &s->menuRx, sizeof(s->menu));
 	s->menuRxActive = 0;
@@ -1203,7 +1204,7 @@ static void menu_swap(UiState *s)
 	}
 	menu_clamp_scroll(s);
 	s->dirtyBot = 1;
-	if (!wasMap) s->dirtyTop = 1;   // in a world the top screen keeps showing the map
+	if (!wasWorld) s->dirtyTop = 1;   // in a world the top screen shows the map / inventory, not the menu
 }
 
 static void copy_label(char *dst, const uint8_t *src, int n)
@@ -1436,7 +1437,7 @@ int ui_container_active(const UiState *s)
 	return s->mode == UI_MODE_CONNECTED && s->ctOpen && !s->menuOpen;
 }
 
-// Payload: count (0-32), then count x 30: x, z (i32), y (i16), R, G, B,
+// Payload: count (0-32), then count x 32: x, z (i32), y (i16), R, G, B,
 // initials (3 ASCII), name (16 ASCII): 32 bytes each.
 int ui_parse_waypoints(UiState *s, const uint8_t *p, int len)
 {
@@ -1459,7 +1460,9 @@ int ui_parse_waypoints(UiState *s, const uint8_t *p, int len)
 	if (n != s->nWaypoints || memcmp(w, s->waypoints, (size_t)n * sizeof(UiWaypoint)) != 0) {
 		memcpy(s->waypoints, w, sizeof(w));
 		s->nWaypoints = (uint8_t)n;
-		s->dirtyTop = s->dirtyBot = 1;
+		// only the screens that draw the map
+		if (ui_top_is_map(s)) s->dirtyTop = 1;
+		if (ui_bottom_shows_map(s)) s->dirtyBot = 1;
 	}
 	return 1;
 }
@@ -1515,6 +1518,7 @@ int ui_waiting_touch(UiState *s, int down, int x, int y)
 	int bx, by, bw, bh, hit;
 	if (!ui_help_showing(s)) {
 		s->helpPress = 0;
+		s->touchWas = down != 0;   // a stylus already down when the help appears is not a press
 		return 0;
 	}
 	ui_help_button_rect(&bx, &by, &bw, &bh);
@@ -3733,7 +3737,7 @@ static void draw_waiting_help(Surf *sf, const UiState *s)
 	text_center(sf, s, cx, 78, "  ports 8889 and 8890", WHITE, 1, 1);
 	text_center(sf, s, cx, 100, "Guest networks and some routers block", grey, 1, 1);
 	text_center(sf, s, cx, 114, "discovery: then enter the PC's address", grey, 1, 1);
-	text_center(sf, s, cx, 128, "(shown in the mod's settings).", grey, 1, 1);
+	text_center(sf, s, cx, 128, "(mod settings > Connection on the PC).", grey, 1, 1);
 	if (s->pcAddr[0]) {
 		char line[48];
 		snprintf(line, sizeof(line), "Calling %s...", s->pcAddr);

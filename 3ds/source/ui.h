@@ -44,6 +44,7 @@ enum { UI_BTN_PICK = 0, UI_BTN_SWAP = 1, UI_BTN_DROP = 2, UI_BTN_CHAT = 3, UI_BT
 #define UI_SOFT_SAVER 0x04  // protocol soft-button bit2: battery saver on, PC must stop sending UI data
 #define UI_SOFT_KEYBOARD 0x08 // protocol soft-button bit3: system keyboard open (set by main.c)
 #define UI_SOFT_DROP 0x10   // protocol soft-button bit4: the Drop button is held (the PC repeats the drop)
+#define UI_SOFT_DARK 0x20   // protocol soft-button bit5: both screens are dark (idle or set to Off): no map, inventory or waypoints needed (set by main.c)
 
 // ---- limits ----------------------------------------------------------------
 #define UI_SLOTS        41

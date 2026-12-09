@@ -305,6 +305,19 @@ public class PadLinkTest implements FabricClientGameTest {
 		world.getServer().runCommand("effect clear @p");
 		check("clearing effects clears the colours", await(() -> ledAt(pad) >= 0 && pad.state[ledAt(pad) + 4] == 0, 100));
 
+		// --- both 3DS screens dark: the map and inventory streams pause, STATE (the LED) goes on ---
+		pad.setInput(0, 0, 0, 0, 0, 32);
+		context.waitTicks(10);
+		int darkChunks = pad.chunkPackets, darkStates = pad.statePackets;
+		world.getServer().runCommand("give @p minecraft:apple 1");
+		world.getServer().runCommand("tp @p ~40 ~ ~");
+		context.waitTicks(40);
+		check("dark screens: no chunks, STATE goes on", pad.chunkPackets == darkChunks && pad.statePackets > darkStates);
+		pad.setInput(0, 0, 0, 0, 0, 0);
+		check("lit again: the map streams again", await(() -> pad.chunkPackets > darkChunks, 100));
+		world.getServer().runCommand("tp @p ~-40 ~ ~");
+		context.waitTicks(20);
+
 		// --- a chest by touch ---
 		world.getServer().runCommand("execute at @p run setblock ~2 ~ ~ minecraft:chest{Items:[{Slot:0b,id:\"minecraft:diamond\",count:5},{Slot:1b,id:\"minecraft:oak_log\",count:3}]}");
 		world.getServer().runCommand("execute at @p run setblock ~2 ~1 ~ minecraft:air");

@@ -128,6 +128,10 @@ final class XaeroWaypoints {
 		}
 		list.sort((a, b) -> Double.compare(a.d(), b.d()));
 		int n = Math.min(list.size(), MAX);
+		// The nearest ones, in a fixed order: walking around does not change the packet (or redraw the 3DS)
+		// unless the set itself changes.
+		list = new ArrayList<>(list.subList(0, n));
+		list.sort(java.util.Comparator.comparingInt(Wp::x).thenComparingInt(Wp::z).thenComparingInt(Wp::y).thenComparing(Wp::name));
 		ByteBuffer out = ByteBuffer.allocate(1 + n * RECORD).order(ByteOrder.LITTLE_ENDIAN);
 		out.put((byte) n);
 		for (int i = 0; i < n; i++) {
