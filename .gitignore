@@ -11,3 +11,9 @@ mod/run/
 
 # third-party jars the mod compiles against (not redistributed)
 mod/libs/*.jar
+
+# Rendered promo videos (rebuild with media/reel/README.md)
+media/*.mp4
+media/reel/*.mp4
+media/reel/*.wav
+media/reel/prev_*.png
