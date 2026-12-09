@@ -31,10 +31,13 @@ dependencies {
 
 	// Controlify itself is supplied by the player's mods folder at run time.
 	compileOnly files(project.controlify_jar)
+	// Settings screen: YACL comes with Controlify; Mod Menu is optional and only links to it.
+	compileOnly files(project.yacl_jar)
+	compileOnly files(project.modmenu_jar)
 
 	// The test run needs the real mods on its classpath.
 	gametestImplementation files(project.controlify_jar)
-	gametestRuntimeOnly files(project.yacl_jar)
+	gametestImplementation files(project.yacl_jar)
 }
 
 processResources {

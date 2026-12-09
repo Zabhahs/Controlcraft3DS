@@ -1,4 +1,11 @@
-# Controlcraft3DS wire protocol (version 3)
+# Controlcraft3DS wire protocol (version 4)
+
+Version 4 adds settings (type 10), containers (type 11), waypoints (type 12),
+the LED fields at the end of STATE, menus of up to 400 items, actions 7 and 8,
+and the find packet `3DSF`. Both sides speak the lower of their two versions:
+the PC learns the 3DS's version from byte 22 of its input packet (absent = 3),
+the 3DS learns the PC's from the hello. A side talking to a version 3 peer
+uses the version 3 formats described here and sends none of the additions.
 
 All traffic is UDP. The 3DS listens on port **8889**. The PC side (the Minecraft
 mod, or the fallback PowerShell script) sends from any port; the 3DS replies
@@ -15,7 +22,7 @@ state is resent periodically and missing assets are re-requested.
 | bytes | field |
 | --- | --- |
 | 4 | `3DSH` |
-| 1 | protocol version (3). Absent (4-byte packet) = legacy keyboard/mouse script: input only, no UI data will follow |
+| 1 | protocol version (4). Absent (4-byte packet) = legacy keyboard/mouse script: input only, no UI data will follow |
 | 4 | assets id (u32, never 0): fingerprint of everything the 3DS caches: the resource packs in use and their load order, the font and GUI textures, the language, the game version and the item list. Absent = 0 = unknown |
 | 2 | pair code (u16): the three coloured shapes that identify this game. Symbol i (0-2, left to right) is bits 4i..4i+3, value 0-11 = shape * 4 + colour; colour 0 red, 1 green, 2 blue, 3 yellow; shape 0 circle, 1 square, 2 triangle; the top 4 bits are 0. Absent (9-byte hello) or any symbol above 11 = no code |
 
@@ -56,6 +63,15 @@ advance = (rightmost set column + 2), space = 4 (as vanilla).
 | 1 | selected hotbar slot (0-8) |
 | 1 | N = number of other players that follow (0-12) |
 | N x 24 | each: X * 16 (i32), Z * 16 (i32), name (16 bytes ASCII, zero padded) |
+| 1 | version 4: hurt counter (u8): changes each time the player is hurt |
+| 3 | version 4: R, G, B of the last damage type: fire orange, drowning blue, fall yellow, freezing light blue, lightning pale violet, explosion white, magic purple, wither grey, starving brown, cactus / berry bush green, dragon's breath pink, anything else red |
+| 1 | version 4: E = number of status-effect colours that follow (0-8) |
+| E x 3 | R, G, B of each visible status effect, in a stable order |
+
+With the LED setting on (type 10), the 3DS flashes its notification LED in
+the hurt colour for 1.2 s whenever the counter changes, and otherwise (setting
+"all") cycles through the effect colours at half brightness. The LED is
+switched off when the 3DS sleeps, is suspended or exits.
 
 **type 4 - CHUNKS**
 | bytes | field |
@@ -85,9 +101,9 @@ row first), 36 boots, 37 leggings, 38 chestplate, 39 helmet, 40 off hand.
 | 2 | rev (u16): changes whenever anything in the menu changes |
 | 2 | layout (u16): changes only when the set of items changes (new screen, items added, removed or moved). Echoed in menu actions |
 | 1 | flags: bit0 = a menu is open. If clear, total is 0 and the 3DS leaves menu mode; bit1 = this is the title screen: the top screen shows the logo (type 9) and the splash instead of the overview |
-| 1 | total number of items in the menu (0-96) |
-| 1 | index of the first item in this packet |
-| 1 | number of items in this packet |
+| 1 (v4: 2) | total number of items in the menu (0-96; version 4: u16, 0-400) |
+| 1 (v4: 2) | index of the first item in this packet |
+| 1 (v4: 2) | number of items in this packet |
 | 2+2 | Minecraft GUI width, height (u16) that the "top rect" coordinates live in |
 | 2 | canvas height (u16): height of the 320-pixel-wide bottom-screen canvas the "bottom rect" coordinates live in. Taller than 240 = the 3DS scrolls it |
 | 1 + n | title length (0-40) and title, ASCII |
@@ -144,6 +160,41 @@ A cell whose pixels are all alpha 0 means "the pack has no such texture": the
 One 256x64 image: the "MINECRAFT" logo with the edition strip under it, laid
 out as on the PC title screen. Cached on SD with the font, skin and icons.
 
+**type 10 - SETTINGS** (version 4; on connect, at once when they are saved in the mod's settings screen, and every 5 s)
+| bytes | field |
+| --- | --- |
+| 1 | flags: bit0 = left-handed layout (the touch buttons and the inventory swap sides); bit1 = show coordinates and compass letters on the map; bit2 = waypoints on (shown on the map; press and hold on a bottom-screen map makes one) |
+| 1 | top screen: 0 = map, 1 = inventory, 2 = off |
+| 1 | bottom screen: 0 = map, 1 = inventory (touch controls), 2 = off (a touch lights it for 10 s) |
+| 1 | LED: 0 = off, 1 = flash when hurt, 2 = that plus status-effect colours |
+| 2 | dim the screens after this many seconds without a touch (u16, 0 = never) |
+| 2 | turn the screens off after this many seconds without a touch (u16, 0 = never). The first touch after that only wakes them |
+| 1 | N = number of quick commands (0-8) |
+| N x ... | each: label length (0-16), label (UTF-8), text length (1-100), text (UTF-8). With N > 0 the "Chat" button opens a list: "Chat..." (the keyboard) and one row per command; a tap sends the text as action 6 |
+
+Until the first SETTINGS arrives (or with a version 3 PC) the 3DS uses the
+defaults: right-handed, map on top, inventory below, coordinates and
+waypoints on, LED "all", dim after 30 s, off after 60 s, no commands.
+
+**type 11 - CONTAINER** (version 4; mirror of an open container screen other than the player's inventory: chest, furnace, crafting table, ...; sent like MENU: on change, repeated once, a header-only keepalive every 500 ms and everything every 3 s. The 3DS leaves container mode after 2 s without any)
+| bytes | field |
+| --- | --- |
+| 2 | rev (u16): changes whenever anything changes |
+| 2 | layout (u16): changes when the set of slots or their places change. Echoed in action 7 |
+| 1 | flags: bit0 = a container is open (if clear, total is 0); bit1 = storage (chest, shulker box, hopper, dispenser): the 3DS shows "Take all", "Store all" and "Store same" |
+| 2+2 | width, height (u16) of the container's GUI image, in GUI pixels |
+| 1 | total number of slots (0-128) |
+| 1 | index of the first slot in this packet |
+| 1 | number of slots in this packet (at most 100) |
+| 1 + n | title length (0-40) and title, ASCII |
+| count x 9 | each slot: x, y (i16, GUI pixels inside the image, top-left of the 16x16 item), item id (u16, 0 = empty), count, damage bar (0 = none, else 1-255 = fraction left), flags: bit0 = enchanted, bit1 = a player-inventory slot |
+
+**type 12 - WAYPOINTS** (version 4, only with Xaero's Minimap installed and waypoints on; the 32 nearest in the current waypoint set, every second on change and every 10 s)
+| bytes | field |
+| --- | --- |
+| 1 | N (0-32) |
+| N x 32 | each: X (i32, blocks), Z (i32), Y (i16), R, G, B, initials (3 bytes ASCII, zero padded), name (16 bytes ASCII, zero padded) |
+
 ## 3DS -> PC
 
 ### Input `3DSP` (on change, plus a heartbeat: every 150 ms while anything is held or moving, every 250 ms when idle)
@@ -156,8 +207,9 @@ out as on the PC title screen. Cached on SD with the font, skin and icons.
 | 2+2 | touch x, y (u16, 320x240; only meaningful while KEY_TOUCH is set) |
 | 1 | soft buttons held on the touch UI: bit0 = left stick click ("Perspective" by default), bit1 = right stick click ("Swap hands" by default); bit2 = battery saver: the 3DS screens are off, so the PC sends no STATE / CHUNKS / INVENTORY until the bit clears (then it resends everything); bit3 = the system keyboard is open: the 3DS cannot send or receive until it closes, so the PC keeps the link alive without input for up to 120 s; bit4 = the "Drop" touch button is held: after a drop-one action the PC keeps dropping single items from that slot, at 2.5 + 4 ln(1 + t) items a second once it has been held 0.4 s (t = seconds held, at most 20 a second) |
 | 1 | battery: bits 0-2 = level 0-5, bit 7 = charging; 0xFF = unknown. A battery change alone does not trigger a send; it rides on the heartbeat |
+| 1 | protocol version of the 3DS app (4). Absent = 3 |
 
-22 bytes. Receivers must accept >= 20 (older forms lack the soft and/or battery bytes).
+23 bytes. Receivers must accept >= 20 (older forms lack the soft, battery and/or version bytes).
 
 The mod treats the input as released (no buttons, sticks centred) when no
 input packet has arrived for 600 ms, and the 3DS as gone after 3 s (120 s while
@@ -196,6 +248,12 @@ Actions 4 and 5 (menu) carry more:
 | --- | --- | --- | --- |
 | 4 = tap menu item | item index | where across the item, 0-255 (a slider moves there) | layout (u16) |
 | 5 = set the text of a text box | item index | text length (0-64) | layout (u16), then the text (UTF-8) |
+
+In version 4 the item index can be above 255: actions 4 and 5 carry its high
+byte right after the layout, so action 5's text starts at offset 11 instead of 10.
+
+| action | a | b | then |
+| --- | --- | --- | --- |
 | 6 = say this in chat | 0 | text length (1-120) | u16 0, then the text (UTF-8). Sent from the "Chat" button on the game screen after the 3DS keyboard closes with OK. A line starting with `/` is run as a command |
 
 The PC ignores a menu action whose layout is not the current one. Tapping a
@@ -204,6 +262,24 @@ server). While a slider is dragged the 3DS sends action 4 at most every 100 ms.
 Text boxes are edited with the 3DS system keyboard: the 3DS sends an input
 packet with soft bit3 set (3 times), opens the keyboard prefilled with the
 box's text, and on OK sends action 5.
+
+Version 4 adds:
+
+| action | a | b | then |
+| --- | --- | --- | --- |
+| 7 = container gesture | op | 0 | layout (u16), slot s1 (u16), slot s2 (u16); slots are indexes into the CONTAINER list. op 1 = quick move s1 (a tap); 2 = move s1 onto s2, swapping if s2 holds something else (a drag); 3 = throw the stack in s1 (dragged off the panel); 4 = take all (container to player); 5 = store all (player's main inventory, not the hotbar, to container); 6 = store the items the container already holds. 14 bytes |
+| 8 = make a waypoint | 0 | name length (0-32) | u16 0, X (i32, blocks), Z (i32), then the name (UTF-8). Sent after a press and hold of 0.6 s on a bottom-screen map and the keyboard (prefilled "Waypoint") closing with OK. The PC puts it at the surface height there, in Xaero's current waypoint set |
+
+The PC ignores a container action whose layout is not the current one.
+
+### Find `3DSF` (4 bytes, just the magic; version 4)
+
+For networks that drop broadcasts: while it has no PC and a PC address is
+saved (typed in from the waiting screen's help, kept in
+`sdmc:/3ds/controlcraft3ds/pc.txt`), the 3DS sends this from port 8889 to that
+address, port **8890**, once a second. For the next 15 s the mod also sends its
+hello straight to the sender. The waiting screen offers this help after 20 s
+without a PC.
 
 ## Assets and the SD-card cache
 

@@ -22,13 +22,25 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  */
 public final class Link {
 	public static final int PORT = 8889;
+	/** The mod listens here for "3DSF": a 3DS that was given this PC's address asks to be said hello to directly. */
+	public static final int FIND_PORT = 8890;
+	/** The protocol this mod speaks; a 3DS says which one it speaks in byte 22 of its input reports. */
+	public static final int PROTOCOL = 4;
+	private static final int FIND_MS = 15_000;          // a 3DSF keeps that 3DS on the hello list this long
 	private static final int PEER_TIMEOUT_MS = 3000;
 	private static final int STALE_INPUT_MS = 600;      // four missed heartbeats while something is held
 	private static final int KEYBOARD_TIMEOUT_MS = 120_000; // the 3DS is silent while its system keyboard is open
 
 	public record Request(int kind, int arg) {}
-	/** layout and text are only set for menu actions (4 and 5). */
-	public record Action(int action, int a, int b, int layout, String text) {}
+	/**
+	 * One tap from the 3DS. layout: menu (4, 5), chat (6) and container (7) actions. item: the menu item (4, 5).
+	 * s1, s2: container slots (7). x, z: a new waypoint's block (8). text: 5, 6 and 8.
+	 */
+	public record Action(int action, int a, int b, int layout, int item, int s1, int s2, int x, int z, String text) {
+		public Action(int action, int a, int b, int layout, String text) {
+			this(action, a, b, layout, a, 0, 0, 0, 0, text);
+		}
+	}
 
 	public final ConcurrentLinkedQueue<Request> requests = new ConcurrentLinkedQueue<>();
 	public final ConcurrentLinkedQueue<Action> actions = new ConcurrentLinkedQueue<>();
@@ -48,6 +60,10 @@ public final class Link {
 	private volatile int assetsId; // 0 until the game has loaded its resources: no hellos before that
 	private final int pairCode;
 	private volatile long identifyMs = Long.MIN_VALUE / 2;
+	private volatile int padVersion = 3;
+	private volatile InetAddress findTarget;
+	private volatile long findMs = Long.MIN_VALUE / 2;
+	private DatagramSocket findSocket;
 
 	public Link(String fixedIp, int pairCode) throws IOException {
 		this.pairCode = pairCode;
@@ -59,6 +75,27 @@ public final class Link {
 		Thread thread = new Thread(this::run, "Controlcraft3DS link");
 		thread.setDaemon(true);
 		thread.start();
+
+		// Optional: if the port is taken (a second game on this PC), typed addresses just do not work for this one.
+		try {
+			findSocket = new DatagramSocket(FIND_PORT);
+			Thread finder = new Thread(this::runFinder, "Controlcraft3DS finder");
+			finder.setDaemon(true);
+			finder.start();
+		} catch (IOException e) {
+			ThreeDSPadClient.LOGGER.info("UDP port {} is in use: a 3DS cannot find this game by its address", FIND_PORT);
+		}
+	}
+
+	/** The protocol version both sides speak: 3 for an older 3DS app, which gets no protocol 4 packets. */
+	/** The address a 3DS last sent a find packet from, while that is fresh; null otherwise. */
+	public InetAddress foundAddress() {
+		InetAddress found = findTarget;
+		return found != null && now() - findMs < FIND_MS ? found : null;
+	}
+
+	public int protocol() {
+		return peer == null ? 3 : Math.min(padVersion, PROTOCOL);
 	}
 
 	/** Monotonic milliseconds: wall-clock steps (NTP, the user changing the time) must not drop or pin the link. */
@@ -191,6 +228,7 @@ public final class Link {
 				softTapped.accumulateAndGet(soft & ~input.soft() & (PadInput.SOFT_LEFT_STICK | PadInput.SOFT_RIGHT_STICK), (a, b) -> a | b);
 				input = new PadInput(keys, in.getShort(8), in.getShort(10), in.getShort(12), in.getShort(14), soft,
 						len >= 22 ? buf[21] & 0xFF : PadInput.BATTERY_UNKNOWN);
+				padVersion = len >= 23 ? Math.max(3, buf[22] & 0xFF) : 3;
 				lastPacketMs = now();
 				if (current == null) {
 					java.util.Arrays.fill(recentSeqs, -1);
@@ -210,16 +248,37 @@ public final class Link {
 			case 'A' -> {
 				if (len < 8 || current == null) return;
 				int seq = buf[4] & 0xFF;
-				int action = buf[5] & 0xFF, layout = 0;
+				int action = buf[5] & 0xFF, layout = 0, item = buf[6] & 0xFF, s1 = 0, s2 = 0, x = 0, z = 0;
 				String text = null;
-				if (action >= 4 && action <= 6) {
+				boolean v4 = padVersion >= 4;
+				if (action == 4 || action == 5) {
+					// protocol 4: the item index's high byte follows the layout
+					int head = v4 ? 11 : 10;
+					if (len < head) return;
+					layout = in.getShort(8) & 0xFFFF;
+					if (v4) item |= (buf[10] & 0xFF) << 8;
+					if (action == 5) {
+						int n = buf[7] & 0xFF;
+						if (n > 64 || len < head + n) return;
+						text = new String(buf, head, n, java.nio.charset.StandardCharsets.UTF_8);
+					}
+				} else if (action == 6) {
 					if (len < 10) return;
 					layout = in.getShort(8) & 0xFFFF;
-					if (action >= 5) {
-						int n = buf[7] & 0xFF;
-						if (n > (action == 6 ? 120 : 64) || len < 10 + n) return;
-						text = new String(buf, 10, n, java.nio.charset.StandardCharsets.UTF_8);
-					}
+					int n = buf[7] & 0xFF;
+					if (n > 120 || len < 10 + n) return;
+					text = new String(buf, 10, n, java.nio.charset.StandardCharsets.UTF_8);
+				} else if (action == 7) {
+					if (len < 14) return;
+					layout = in.getShort(8) & 0xFFFF;
+					s1 = in.getShort(10) & 0xFFFF;
+					s2 = in.getShort(12) & 0xFFFF;
+				} else if (action == 8) {
+					int n = buf[7] & 0xFF;
+					if (len < 18 || n > 32 || len < 18 + n) return;
+					x = in.getInt(10);
+					z = in.getInt(14);
+					text = new String(buf, 18, n, java.nio.charset.StandardCharsets.UTF_8);
 				}
 				// Each action is sent three times, possibly interleaved with the copies of another one.
 				long nowMs = now();
@@ -228,14 +287,14 @@ public final class Link {
 				for (int recent : recentSeqs) if (recent == seq) return;
 				recentSeqs[recentAt] = seq;
 				recentAt = (recentAt + 1) % recentSeqs.length;
-				if (actions.size() < 64) actions.add(new Action(action, buf[6] & 0xFF, buf[7] & 0xFF, layout, text));
+				if (actions.size() < 64) actions.add(new Action(action, buf[6] & 0xFF, buf[7] & 0xFF, layout, item, s1, s2, x, z, text));
 			}
 			default -> { }
 		}
 	}
 
 	private byte[] hello(int assets) {
-		return new byte[] {'3', 'D', 'S', 'H', 3, (byte) assets, (byte) (assets >> 8), (byte) (assets >> 16),
+		return new byte[] {'3', 'D', 'S', 'H', PROTOCOL, (byte) assets, (byte) (assets >> 8), (byte) (assets >> 16),
 				(byte) (assets >>> 24), (byte) pairCode, (byte) (pairCode >> 8)};
 	}
 
@@ -250,6 +309,9 @@ public final class Link {
 		} else if (fixedAddress != null) {
 			targets.add(fixedAddress);
 		} else {
+			// A 3DS that was given this PC's address (guest networks drop broadcasts): straight to it.
+			InetAddress found = findTarget;
+			if (found != null && now() - findMs < FIND_MS) targets.add(found);
 			// Listing interfaces is slow on Windows: refresh the list every 15 s, not every hello.
 			if (broadcasts == null || now() - broadcastsAt > 15_000) {
 				broadcasts = broadcastAddresses();
@@ -262,6 +324,35 @@ public final class Link {
 				socket.send(new DatagramPacket(hello, hello.length, target, PORT));
 			} catch (IOException ignored) {
 				// interface down or no route: try again next second
+			}
+		}
+	}
+
+	/** "3DSF" from a 3DS on the local network: send our hellos to it too, for a while. */
+	private void runFinder() {
+		byte[] buf = new byte[16];
+		DatagramPacket packet = new DatagramPacket(buf, buf.length);
+		while (!findSocket.isClosed()) {
+			try {
+				packet.setLength(buf.length);
+				findSocket.receive(packet);
+				InetAddress from = packet.getAddress();
+				if (packet.getLength() < 4 || buf[0] != '3' || buf[1] != 'D' || buf[2] != 'S' || buf[3] != 'F') continue;
+				if (!from.isSiteLocalAddress() && !from.isLoopbackAddress() && !from.isLinkLocalAddress()) continue;
+				boolean fresh = findTarget == null || !findTarget.equals(from) || now() - findMs >= FIND_MS;
+				findTarget = from;
+				findMs = now();
+				if (fresh && peer == null) {
+					ThreeDSPadClient.LOGGER.info("A 3DS at {} asked for this game by address", from.getHostAddress());
+					byte[] hello = hello(assetsId);
+					if (assetsId != 0) socket.send(new DatagramPacket(hello, hello.length, from, PORT));
+				}
+			} catch (IOException e) {
+				try {
+					Thread.sleep(200);
+				} catch (InterruptedException interrupted) {
+					return;
+				}
 			}
 		}
 	}
