@@ -176,13 +176,6 @@ not scripted, so rerunning the model script does not change the banner in
 the `.cia`. `MAKEROM=/path/to/makerom` points the script at a makerom that is
 not on the PATH.
 
-makerom 0.19 (Project_CTR) loses the minor version: in `makerom/src/user_settings.c`
-its own `VER_MAJOR` / `VER_MINOR` macros from `version.h` replace the
-title-version indexes, so `-ver 1088` gives a CIA marked 1.0.0 instead of 1.4.0.
-Before building makerom, replace `titleVersion[VER_MAJOR]`, `[VER_MINOR]` and
-`[VER_MICRO]` in that file with `[0]`, `[1]` and `[2]`. Check the result with
-`ctrtool -i Controlcraft3DS.cia` ("TitleVersion").
-
 Where devkitPro's package server cannot be reached (it blocks some networks),
 the `devkitpro/devkitarm` Docker image has the same toolchain under
 `/opt/devkitpro`.
