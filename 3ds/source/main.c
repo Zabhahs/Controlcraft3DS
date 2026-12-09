@@ -103,6 +103,7 @@ static struct sockaddr_in pc;                  // who we talk to (valid while co
 static bool connected = false;
 static u8 battery = 0xFF;
 static volatile bool netReset = false;         // woke from sleep: reopen the socket
+static volatile bool cameBack = false;         // back from HOME / sleep: counts as activity
 static u32 suppressKeys = 0;                   // held when a PC was picked: not reported until released
 static bool inKeyboard = false;                // the software keyboard applet is open
 static u64 lastHello = 0, lastSend = 0, connectedAt = 0;
@@ -147,24 +148,44 @@ static bool lcdPower(bool on)
 }
 
 // Backlights on, for the moments where nobody retries later (about to be
-// suspended, exiting): a few quick attempts, 40 ms at worst, instead of one.
+// suspended, exiting): up to `tries` attempts 10 ms apart instead of one.
 // The HOME Menu must not come up on unlit screens.
-static bool lcdPowerOnNow(void)
+static bool lcdPowerOnNow(int tries)
 {
-	for (int i = 0; i < 5; i++) {
+	for (int i = 0; i < tries; i++) {
 		if (lcdPower(true)) return true;
-		if (i < 4) svcSleepThread(10000000LL);
+		if (i < tries - 1) svcSleepThread(10000000LL);
 	}
 	return false;
 }
 
 static void setBacklight(bool on)
 {
-	if (!lcdAvailable) return;
+	static u64 retryAt = 0;
+	if (!lcdAvailable) {
+		backlightResync = false;        // nothing to re-sync: we never switch them
+		return;
+	}
 	if (backlightOn == on && !backlightResync) return;
-	if (!lcdPower(on)) return;          // state unchanged: the next pass tries again
+	u64 t = osGetTime();
+	if (t < retryAt) return;
+	if (!lcdPower(on)) {                // state unchanged: tried again in a moment
+		retryAt = t + 250;
+		return;
+	}
 	backlightOn = on;
 	backlightResync = false;
+}
+
+// aptMainLoop(), but HOME or POWER never finds dark screens: if we switched
+// the backlights off (waiting screen left alone, battery saver, legacy mode)
+// they are lit again here, while we are still the app in front and the
+// gsp::Lcd slot is ours to take - not from the suspend hook, when the HOME
+// Menu is already on its way in. Up to half a second is spent on it.
+static bool appMainLoop(void)
+{
+	if (!backlightOn && aptShouldJumpToHome() && lcdPowerOnNow(50)) backlightOn = true;
+	return aptMainLoop();
 }
 
 static void put16(u8 *p, u16 v) { p[0] = (u8)v; p[1] = (u8)(v >> 8); }
@@ -219,11 +240,14 @@ static void aptCallback(APT_HookType hook, void *param)
 	if (hook == APTHOOK_ONSUSPEND || hook == APTHOOK_ONEXIT || hook == APTHOOK_ONWAKEUP) {
 		// Only touch gsp::Lcd if we actually switched the backlights off, and
 		// never keep the session (see lcdPower).
-		// If it still cannot be had after a few tries, backlightOn stays false
-		// and the main loop switches them on once we are back.
-		if ((!backlightOn || backlightResync) && lcdPowerOnNow()) backlightOn = true;
+		// (HOME / POWER with dark screens is normally handled before we get
+		// here, see appMainLoop; this is the fallback, 40 ms at worst.)
+		// If it still cannot be had, backlightOn stays false and the main loop
+		// switches them on once we are back (cameBack makes it want light).
+		if (lcdAvailable && (!backlightOn || backlightResync) && lcdPowerOnNow(5)) backlightOn = true;
 	}
 	if (hook == APTHOOK_ONRESTORE || hook == APTHOOK_ONWAKEUP) {
+		cameBack = true;                // the waiting screen stays lit for a while again
 		backlightResync = true;
 		botShownValid = false;          // repaint everything
 		ui.dirtyTop = ui.dirtyBot = 1;
@@ -678,14 +702,20 @@ int main(void)
 	memset(&in, 0, sizeof(in));
 	memset(&sent, 0, sizeof(sent));
 
-	bool wasSaver = false;
+	bool wasSaver = false, wasLight = true;
 
-	while (aptMainLoop()) {
+	while (appMainLoop()) {
 		hidScanInput();
 		u32 keys = hidKeysHeld();
 		if ((keys & KEY_START) && (keys & KEY_SELECT)) break;
 
 		u64 now = osGetTime();
+
+		// Back from the HOME Menu or from sleep: someone is there.
+		if (cameBack) {
+			cameBack = false;
+			lastActivity = now;
+		}
 
 		// Back from sleep: the old socket is useless and whatever we showed is
 		// stale. Start over; the PC's next hello reconnects.
@@ -837,7 +867,7 @@ int main(void)
 		if (!lcdAvailable) wantLight = true;   // cannot switch them: keep drawing
 
 		if (wantLight) {
-			if (!backlightOn) ui.dirtyTop = ui.dirtyBot = 1;   // drawing was skipped
+			if (!wasLight) ui.dirtyTop = ui.dirtyBot = 1;      // drawing was skipped
 			updateStereo();
 			// A redraw can take tens of ms: empty the socket again right after
 			// it so a burst of chunk packets does not overflow the receive buffer.
@@ -850,6 +880,7 @@ int main(void)
 			ui.dirtyTop = 1;
 		}
 		setBacklight(wantLight);
+		wasLight = wantLight;
 
 		// entering battery saver: a good moment to save, the screens are off anyway
 		if (ui.saver && !wasSaver) cache_flush(&cache, &ui);
@@ -863,11 +894,12 @@ int main(void)
 
 	sendNeutral(8000000LL);             // nothing stays pressed on the PC
 	aptUnhook(&aptCookie);
+	// Never leave with dark screens. Only if we left them off ourselves (when
+	// the app is closed from the HOME Menu they are lit and gsp::Lcd is none
+	// of our business); tried before and after the SD write, up to a second.
+	if (!backlightOn && lcdPowerOnNow(50)) backlightOn = true;
 	cache_flush(&cache, &ui);
-	// Only if we left them off ourselves (ONEXIT normally did this already):
-	// when the app is closed from the HOME Menu the screens are lit and
-	// gsp::Lcd is none of our business.
-	if (!backlightOn) lcdPowerOnNow();
+	if (!backlightOn && lcdPowerOnNow(50)) backlightOn = true;
 	gfxSet3D(false);
 	if (sock >= 0) close(sock);
 	socExit();
