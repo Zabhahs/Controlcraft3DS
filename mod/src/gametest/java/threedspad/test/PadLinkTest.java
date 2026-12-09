@@ -173,6 +173,7 @@ public class PadLinkTest implements FabricClientGameTest {
 			pad.setInput(0, 0, 0, 0, 0, 0);
 			check("leaving battery saver resends the map", await(() -> pad.chunks.size() >= 50 && pad.statePackets > quietStates, 300));
 
+			protocol4Checks(pad, world);
 			}
 			worldListChecks(pad);
 
@@ -266,6 +267,138 @@ public class PadLinkTest implements FabricClientGameTest {
 		describe(pad);
 		context.runOnClient(mc -> mc.gui.setScreen(new TitleScreen()));
 		check("back on the title screen", await(() -> find(pad, 1, "Singleplayer") >= 0, 100));
+	}
+
+	/** Protocol 4: settings from the mod menu, the status LED, chests by touch, waypoints, long menus, finding the PC by address. */
+	private void protocol4Checks(FakePad pad, TestSingleplayerContext world) {
+		// --- settings ---
+		check("settings sent to a version 4 3DS", await(() -> pad.settings != null, 200));
+		if (pad.settings != null) {
+			ByteBuffer set = ByteBuffer.wrap(pad.settings).order(ByteOrder.LITTLE_ENDIAN);
+			report.add("settings: flags " + set.get(0) + " top " + set.get(1) + " bottom " + set.get(2) + " led " + set.get(3)
+					+ " dim " + set.getShort(4) + " s, off " + set.getShort(6) + " s, " + set.get(8) + " commands");
+		}
+		threedspad.Settings settings = threedspad.Settings.get();
+		boolean wasLeft = settings.leftHanded;
+		List<String> wasCommands = settings.commands;
+		int sentBefore = pad.settingsPackets;
+		settings.leftHanded = true;
+		settings.commands = new ArrayList<>(List.of("Day | /time set day", "/weather clear"));
+		settings.save();
+		check("saving the settings resends them at once", await(() -> pad.settingsPackets > sentBefore
+				&& (pad.settings[0] & 1) != 0 && pad.settings[8] == 2, 40));
+		settings.leftHanded = wasLeft;
+		settings.commands = wasCommands;
+		settings.save();
+
+		// --- status LED: hurt colour by damage type, and effect colours ---
+		check("state carries the LED extension", ledAt(pad) >= 0);
+		int seq = ledAt(pad) >= 0 ? pad.state[ledAt(pad)] & 0xFF : -1;
+		world.getServer().runCommand("damage @p 1 minecraft:in_fire");
+		check("a hit by fire changes the hurt counter, orange", await(() -> {
+			int at = ledAt(pad);
+			return at >= 0 && (pad.state[at] & 0xFF) != seq && (pad.state[at + 1] & 0xFF) == 0xFF && (pad.state[at + 2] & 0xFF) == 0x60;
+		}, 100));
+		world.getServer().runCommand("effect give @p minecraft:speed 60");
+		world.getServer().runCommand("effect give @p minecraft:poison 60");
+		check("two effects give two LED colours", await(() -> ledAt(pad) >= 0 && pad.state[ledAt(pad) + 4] == 2, 100));
+		world.getServer().runCommand("effect clear @p");
+		check("clearing effects clears the colours", await(() -> ledAt(pad) >= 0 && pad.state[ledAt(pad) + 4] == 0, 100));
+
+		// --- both 3DS screens dark: the map and inventory streams pause, STATE (the LED) goes on ---
+		pad.setInput(0, 0, 0, 0, 0, 32);
+		context.waitTicks(10);
+		int darkChunks = pad.chunkPackets, darkStates = pad.statePackets;
+		world.getServer().runCommand("give @p minecraft:apple 1");
+		world.getServer().runCommand("tp @p ~40 ~ ~");
+		context.waitTicks(40);
+		check("dark screens: no chunks, STATE goes on", pad.chunkPackets == darkChunks && pad.statePackets > darkStates);
+		pad.setInput(0, 0, 0, 0, 0, 0);
+		check("lit again: the map streams again", await(() -> pad.chunkPackets > darkChunks, 100));
+		world.getServer().runCommand("tp @p ~-40 ~ ~");
+		context.waitTicks(20);
+
+		// --- a chest by touch ---
+		world.getServer().runCommand("execute at @p run setblock ~2 ~ ~ minecraft:chest{Items:[{Slot:0b,id:\"minecraft:diamond\",count:5},{Slot:1b,id:\"minecraft:oak_log\",count:3}]}");
+		world.getServer().runCommand("execute at @p run setblock ~2 ~1 ~ minecraft:air");
+		context.waitTicks(5);
+		context.runOnClient(mc -> {
+			net.minecraft.core.BlockPos pos = mc.player.blockPosition().east(2);
+			mc.gameMode.useItemOn(mc.player, net.minecraft.world.InteractionHand.MAIN_HAND, new net.minecraft.world.phys.BlockHitResult(
+					net.minecraft.world.phys.Vec3.atCenterOf(pos), net.minecraft.core.Direction.UP, pos, false));
+		});
+		int diamond = BuiltInRegistries.ITEM.getId(Items.DIAMOND), log = BuiltInRegistries.ITEM.getId(Items.OAK_LOG);
+		boolean chest = await(() -> pad.container != null && (pad.container.flags & 3) == 3 && pad.container.slots.length == 63
+				&& pad.container.slots[0].item == diamond, 200);
+		check("an open chest is mirrored (27 + 36 slots, storage)", chest);
+		if (chest) {
+			FakePad.Container c = pad.container;
+			report.add("container \"" + c.title + "\" " + c.w + "x" + c.h + ", slot 0 at " + c.slots[0].x + "," + c.slots[0].y
+					+ ", slot 27 at " + c.slots[27].x + "," + c.slots[27].y);
+			check("player slots are flagged", (c.slots[26].flags & 2) == 0 && (c.slots[27].flags & 2) != 0);
+			pad.containerAction(1, 0, 0);
+			check("tap: quick move takes the diamonds", await(() -> pad.container.slots[0].item == 0 && slotOf(pad, diamond, true) >= 0, 60));
+			int mine = slotOf(pad, diamond, true);
+			pad.containerAction(2, mine, 5);
+			check("drag: moves the diamonds into chest slot 5", await(() -> pad.container.slots[5].item == diamond
+					&& pad.container.slots[5].count == 5 && slotOf(pad, diamond, true) < 0, 60));
+			pad.containerAction(3, 5, 0);
+			check("drag off the panel: throws the stack", await(() -> pad.container.slots[5].item == 0, 60));
+			pad.containerAction(4, 0, 0);
+			check("Take all empties the chest", await(() -> pad.container.slots[1].item == 0 && slotOf(pad, log, true) >= 0, 60));
+			context.takeScreenshot("threedspad-chest");
+			context.runOnClient(mc -> mc.player.closeContainer());
+			check("closing the chest is mirrored", await(() -> pad.container != null && (pad.container.flags & 1) == 0, 100));
+		}
+
+		// --- waypoints: without Xaero's Minimap nothing is sent and a request is ignored ---
+		pad.makeWaypoint(10, 20, "Base");
+		context.waitTicks(40);
+		check("no waypoint packets without Xaero's Minimap", pad.waypointPackets == 0);
+
+		// --- a menu longer than the version 3 limit of 96 items ---
+		int[] pressed = {-1};
+		context.runOnClient(mc -> mc.gui.setScreen(new net.minecraft.client.gui.screens.Screen(net.minecraft.network.chat.Component.literal("Long list")) {
+			@Override
+			protected void init() {
+				for (int i = 0; i < 150; i++) {
+					int n = i;
+					addRenderableWidget(net.minecraft.client.gui.components.Button.builder(net.minecraft.network.chat.Component.literal("Item " + i),
+							b -> pressed[0] = n).bounds(10 + (i % 3) * 110, 10 + (i / 3) * 22, 100, 20).build());
+				}
+			}
+		}));
+		check("a 150-item menu is mirrored whole", await(() -> pad.menu != null && pad.menu.open && pad.menu.items.length >= 150
+				&& find(pad, 1, "Item 149") >= 0, 200));
+		int last = find(pad, 1, "Item 149");
+		if (last >= 0) {
+			pad.menuTap(last, 128);
+			check("tapping item 149 presses it", await(() -> pressed[0] == 149, 60));
+		}
+		context.runOnClient(mc -> mc.gui.setScreen(null));
+
+		// --- a 3DS that knows the PC's address asks for hellos ---
+		pad.find(8890);
+		check("a find packet makes the PC answer that address", await(() -> threedspad.ThreeDSPadClient.link().foundAddress() != null, 60));
+	}
+
+	/** Where the LED extension starts in the last STATE, or -1 if it is missing or malformed. */
+	private static int ledAt(FakePad pad) {
+		byte[] s = pad.state;
+		if (s == null || s.length < 18) return -1;
+		int at = 18 + (s[17] & 0xFF) * 24;
+		if (s.length < at + 5 || s.length != at + 5 + (s[at + 4] & 0xFF) * 3) return -1;
+		return at;
+	}
+
+	/** The first mirrored container slot holding that item, among the player's slots or the container's own. */
+	private static int slotOf(FakePad pad, int item, boolean player) {
+		FakePad.Container c = pad.container;
+		if (c == null) return -1;
+		for (int i = 0; i < c.slots.length; i++) {
+			if (c.slots[i].item == item && ((c.slots[i].flags & 2) != 0) == player) return i;
+		}
+		return -1;
 	}
 
 	/** Pick the test world from the Select World list by touch, then leave through the mirrored pause menu. */

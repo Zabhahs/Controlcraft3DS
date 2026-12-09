@@ -39,10 +39,12 @@ enum { UI_BTN_PICK = 0, UI_BTN_SWAP = 1, UI_BTN_DROP = 2, UI_BTN_CHAT = 3, UI_BT
 
 #define UI_SOFT_PICK 0x01   // protocol soft-button bit0 ("Perspective", left stick click)
 #define UI_SOFT_SWAP 0x02   // protocol soft-button bit1 ("Swap hands", right stick click)
-#define UI_APP_VERSION "1.3.3"   // shown on the waiting screen; tools/make_cia.sh derives the CIA title version from it
+#define UI_APP_VERSION "1.4.0"   // shown on the waiting screen; tools/make_cia.sh derives the CIA title version from it
+#define UI_PROTO       4         // protocol version this app speaks (sent as input byte 22)
 #define UI_SOFT_SAVER 0x04  // protocol soft-button bit2: battery saver on, PC must stop sending UI data
 #define UI_SOFT_KEYBOARD 0x08 // protocol soft-button bit3: system keyboard open (set by main.c)
 #define UI_SOFT_DROP 0x10   // protocol soft-button bit4: the Drop button is held (the PC repeats the drop)
+#define UI_SOFT_DARK 0x20   // protocol soft-button bit5: both screens are dark (idle or set to Off): no map, inventory or waypoints needed (set by main.c)
 
 // ---- limits ----------------------------------------------------------------
 #define UI_SLOTS        41
@@ -62,7 +64,11 @@ enum { UI_MODE_ERROR = 0, UI_MODE_WAITING, UI_MODE_LEGACY, UI_MODE_CONNECTED, UI
 // Action types (3DSA). UI_ACT_DROP: a = slot, b = 1 one item (a press on the
 // Drop button; exactly one action per press, the PC repeats while soft bit4
 // stays set), b = 0 the whole stack (a stack dragged onto the button).
-enum { UI_ACT_NONE = 0, UI_ACT_SWAP = 1, UI_ACT_SELECT = 2, UI_ACT_DROP = 3, UI_ACT_MENU_TAP = 4, UI_ACT_MENU_TEXT = 5, UI_ACT_CHAT = 6 };
+// UI_ACT_CONTAINER (protocol 4): a = UI_CT_OP_*, s1 / s2 = container slots.
+// UI_ACT_WAYPOINT (protocol 4): x, z = block position, text = the name.
+enum { UI_ACT_NONE = 0, UI_ACT_SWAP = 1, UI_ACT_SELECT = 2, UI_ACT_DROP = 3, UI_ACT_MENU_TAP = 4, UI_ACT_MENU_TEXT = 5, UI_ACT_CHAT = 6,
+	UI_ACT_CONTAINER = 7, UI_ACT_WAYPOINT = 8 };
+enum { UI_CT_OP_QUICK = 1, UI_CT_OP_MOVE = 2, UI_CT_OP_THROW = 3, UI_CT_OP_TAKE_ALL = 4, UI_CT_OP_STORE_ALL = 5, UI_CT_OP_STORE_MATCHING = 6 };
 
 // Request kinds (3DSR)
 enum { UI_REQ_FONT = 1, UI_REQ_PALETTE = 2, UI_REQ_ICON = 6, UI_REQ_SKIN = 8, UI_REQ_LOGO = 9 };
@@ -92,8 +98,10 @@ enum {
 // once if it does not have the icon (it is asked again on later polls).
 typedef int (*UiIconLoader)(void *ctx, int id, uint8_t *rgba, char *name32);
 
-// layout is only meaningful for the menu actions (4, 5).
-typedef struct { uint8_t type, a, b; uint16_t layout; } UiAction;
+// layout: menu actions (4, 5) and container actions (7). item: the menu item
+// (4, 5; up to 399 with protocol 4). s1, s2: container slots (7). x, z: the
+// new waypoint's block position (8).
+typedef struct { uint8_t type, a, b; uint16_t layout, item, s1, s2; int32_t x, z; } UiAction;
 typedef struct { uint8_t kind; uint16_t arg; } UiRequest;
 
 // ---- pairing: which Minecraft, when several PCs on the network run the mod ----
@@ -109,12 +117,71 @@ typedef struct {
 	uint16_t port;                  // as received (network byte order); opaque here
 	uint32_t ip;                    // as received: its bytes in memory are a, b, c, d
 	uint16_t code;                  // pair code, UI_PAIR_NONE if the PC sent none
+	uint8_t  version;               // protocol version from the hello (0 = legacy script)
 	uint32_t assets;
 	uint32_t seen;                  // ms
 } UiCand;
 
+// ---- settings (3DSM type 10, chosen in the mod's settings screen) ----
+enum { UI_SCR_MAP = 0, UI_SCR_INV = 1, UI_SCR_OFF = 2 };   // what a screen shows
+#define UI_SET_LEFT      0x01       // left-handed: the bottom screen's controls are mirrored
+#define UI_SET_COORDS    0x02       // coordinates and facing on the map
+#define UI_SET_WAYPOINTS 0x04       // Xaero's Minimap waypoints on the map
+enum { UI_LED_OFF = 0, UI_LED_DAMAGE = 1, UI_LED_ALL = 2 };
+#define UI_MAX_CMDS      8
+#define UI_CMD_LABEL     16
+#define UI_CMD_TEXT      100
+typedef struct {
+	char label[UI_CMD_LABEL + 1];
+	char text[UI_CMD_TEXT + 1];     // UTF-8, sent back as a chat line (or /command)
+	uint8_t textLen;
+} UiCommand;
+typedef struct {
+	uint8_t  flags;                 // UI_SET_*
+	uint8_t  top, bottom;           // UI_SCR_*: top Map / Inventory / Off, bottom Inventory / Map / Off
+	uint8_t  led;                   // UI_LED_*
+	uint16_t dimSec, offSec;        // no touch for this long: dim / screens off; 0 = never
+	uint8_t  nCmds;
+	UiCommand cmds[UI_MAX_CMDS];
+} UiSettings;
+
+// ---- containers (3DSM type 11): any chest-like or crafting screen ----
+#define UI_CT_MAX_SLOTS   128
+#define UI_CT_TITLE       40
+#define UI_CT_TIMEOUT_MS  2000      // no CONTAINER packet for this long = closed
+#define UI_CT_STORAGE     0x02      // flags bit1: chest-like, the bulk buttons apply
+#define UI_CT_PLAYER      0x02      // slot flags bit1: a slot of the player's own inventory
+#define UI_CT_BTN_COUNT   3         // Take all, Store all, Store matching
+typedef struct {
+	int16_t  x, y;                  // top-left of the 16x16 item area, GUI pixels from the panel's corner
+	uint16_t id;
+	uint8_t  count, damage, flags;  // flags bit0 enchanted, bit1 player inventory
+} UiCtSlot;
+typedef struct {
+	uint16_t rev, layout, w, h;     // w, h: the panel in GUI pixels (= 3DS pixels)
+	uint8_t  flags;
+	uint8_t  total;
+	char     title[UI_CT_TITLE + 1];
+	UiCtSlot slots[UI_CT_MAX_SLOTS];
+} UiContainer;
+
+// ---- waypoints (3DSM type 12, from Xaero's Minimap) ----
+#define UI_MAX_WAYPOINTS 32
+#define UI_WP_HOLD_MS    600        // press and hold this long on the bottom map: new waypoint
+#define UI_HELP_AFTER_MS 20000      // waiting this long without hearing a game: show the connection help
+typedef struct {
+	int32_t x, z;
+	int16_t y;
+	uint8_t r, g, b;
+	char    initials[4];
+	char    name[17];
+} UiWaypoint;
+
+// ---- status LED (STATE extension, protocol 4) ----
+#define UI_MAX_EFFECTS 8
+
 // ---- menu mode (3DSM type 7) ----
-#define UI_MENU_MAX_ITEMS 96
+#define UI_MENU_MAX_ITEMS 400       // protocol 4; a protocol 3 game sends at most 96
 #define UI_MENU_LABEL     80
 #define UI_MENU_TITLE     40
 #define UI_MENU_TIMEOUT_MS 2000     // no MENU packet for this long = menu closed
@@ -141,7 +208,7 @@ typedef struct {
 
 typedef struct {
 	uint16_t rev, layout, guiW, guiH, canvasH;
-	uint8_t  total;
+	uint16_t total;
 	uint8_t  isTitle;               // MENU flags bit1: this is Minecraft's title screen
 	char     title[UI_MENU_TITLE + 1];
 	UiMenuItem items[UI_MENU_MAX_ITEMS];
@@ -246,7 +313,7 @@ typedef struct {
 	uint8_t  yaw, health, food, hotbarSel;
 	uint8_t  nPlayers;
 	UiPlayer players[UI_MAX_PLAYERS];
-	uint8_t  lastState[18 + UI_MAX_PLAYERS * 24];
+	uint8_t  lastState[18 + UI_MAX_PLAYERS * 24 + 5 + UI_MAX_EFFECTS * 3];
 	uint16_t lastStateLen;
 
 	// ---- chunk cache: direct mapped by (cz & 15, cx & 15), tag = full coords ----
@@ -288,8 +355,55 @@ typedef struct {
 	uint8_t  sliderVal;
 	uint8_t  touchDead;             // ignore the stylus until it is lifted
 	uint8_t  kbWanted;              // a text box was tapped: main.c must open the keyboard
-	uint8_t  kbItem;
+	uint16_t kbItem;
 	uint16_t kbLayout;
+
+	// ---- protocol 4 ----
+	uint8_t  pcVersion;             // protocol version of the connected game (3 = no protocol 4 packets)
+	UiSettings set;                 // the game's settings (defaults until it sends them)
+
+	// container mode (3DSM type 11)
+	uint8_t     ctOpen;             // a complete container is held and shown
+	UiContainer ct, ctRx;
+	uint8_t     ctRxActive;
+	uint8_t     ctRxHave[UI_CT_MAX_SLOTS];
+	uint32_t    ctLastMs;
+	int16_t     ctPress;            // slot under the stylus at touch-down, -1 none
+	uint8_t     ctDragging;
+	int8_t      ctBtn;              // bulk button pressed, -1 none
+	int16_t     ctScroll;           // panels taller than the screen scroll
+
+	// waypoints (3DSM type 12)
+	uint8_t     nWaypoints;
+	UiWaypoint  waypoints[UI_MAX_WAYPOINTS];
+	uint8_t     mapPress;           // the stylus is down on the bottom-screen map
+	int16_t     mapPressX, mapPressY;
+	uint32_t    mapPressAt;
+	uint8_t     wpWanted;           // held long enough: main.c asks for a name
+	int32_t     wpX, wpZ;
+
+	// status LED (STATE extension)
+	uint8_t  hurtSeq, haveHurtSeq;
+	uint8_t  hurtRgb[3];
+	uint8_t  nEffects;
+	uint8_t  effects[UI_MAX_EFFECTS][3];
+	uint8_t  ledFlash;              // a new hit: flash its colour (main.c clears)
+	uint8_t  ledChanged;            // effects changed (main.c clears)
+
+	// quick commands (the Chat button opens a list when the game sent some)
+	uint8_t  cmdOpen;
+	int8_t   cmdPress;              // row under the stylus, -1 none
+	int8_t   cmdWanted;             // a command row was tapped (index), -1 none
+
+	// wake-ups for the idle timer: a menu or container opened, the player was hit
+	uint8_t  wake;
+
+	// waiting screen help (shown only when no game is found for a while)
+	uint32_t waitSinceMs;           // waiting without hearing any game since then
+	uint8_t  helpShown;             // as last drawn
+	uint8_t  helpPress;             // the stylus went down on "Enter PC address"
+	uint8_t  helpWanted;
+	char     pcAddr[20];            // address typed on the 3DS ("" = none)
 
 	// ---- redraw flags (set by the UI, cleared by the caller after drawing) ----
 	uint8_t dirtyTop, dirtyBot;
@@ -336,13 +450,18 @@ int  ui_set_assets(UiState *s, uint32_t id);
 // Classifies a received datagram: 0 = not a hello, 1 = legacy 4-byte hello,
 // 2 = hello from the mod (*assetsId = its assets id, 0 if it carried none).
 // *pairCode = its pair code, UI_PAIR_NONE if it carried none or an invalid one.
-int  ui_parse_hello(const uint8_t *p, int len, uint32_t *assetsId, uint16_t *pairCode);
+// *version = its protocol version (0 for the legacy script).
+int  ui_parse_hello(const uint8_t *p, int len, uint32_t *assetsId, uint16_t *pairCode, uint8_t *version);
+// The connected game's protocol version (from its hello): decides the MENU
+// header format and whether protocol 4 actions may be sent. Call after
+// ui_set_mode (which resets it to 3).
+void ui_set_pc_version(UiState *s, int version);
 
 // ---- pairing ----
 int  ui_pair_valid(uint16_t code);
 void ui_set_pair(UiState *s, uint16_t code);       // the remembered code (from the SD card)
 // A hello arrived while not connected (ignored in every other mode).
-void ui_disc_hello(UiState *s, uint32_t ip, uint16_t port, int legacy, uint32_t assets, uint16_t code, uint32_t nowMs);
+void ui_disc_hello(UiState *s, uint32_t ip, uint16_t port, int legacy, uint32_t assets, uint16_t code, uint8_t version, uint32_t nowMs);
 // Call every poll while not connected: forgets silent PCs, ends the discovery
 // window, opens / closes the chooser (mode UI_MODE_CHOOSER). Returns 1 and
 // fills *out when that PC should be connected to without asking.
@@ -371,11 +490,20 @@ void ui_touch(UiState *s, int down, int x, int y, UiAction *act);
 // be sent right now and writes them to out[].
 int ui_requests(UiState *s, uint32_t nowMs, UiRequest out[UI_MAX_REQ]);
 
-// Geometry helpers (also used by the render test).
-void ui_slot_rect(int slot, int *x, int *y);          // top-left of the 34x34 cell
-void ui_button_rect(int btn, int *x, int *y, int *w, int *h);
-int  ui_slot_at(int x, int y);                        // -1 if none
-int  ui_button_at(int x, int y);                      // -1 if none
+// Geometry helpers (also used by the render test). Mirrored when the
+// settings ask for the left-handed layout.
+void ui_slot_rect(const UiState *s, int slot, int *x, int *y);          // top-left of the 34x34 cell
+void ui_button_rect(const UiState *s, int btn, int *x, int *y, int *w, int *h);
+int  ui_slot_at(const UiState *s, int x, int y);                        // -1 if none
+int  ui_button_at(const UiState *s, int x, int y);                      // -1 if none
+// Container mode: screen rect of a slot's 18x18 cell / of a bulk button
+// (0 Take all, 1 Store all, 2 Store matching). Return 0 if there is none.
+int  ui_ct_slot_rect(const UiState *s, int slot, int *x, int *y);
+int  ui_ct_button_rect(const UiState *s, int btn, int *x, int *y, int *w, int *h);
+// Quick-command list rows (row 0 = "Type a message"). Returns 0 past the end.
+int  ui_cmd_row_rect(const UiState *s, int row, int *x, int *y, int *w, int *h);
+// The waiting screen's "Enter PC address" button.
+void ui_help_button_rect(int *x, int *y, int *w, int *h);
 
 int  ui_text_width(const UiState *s, const char *text, int scale);
 
@@ -411,10 +539,42 @@ void ui_keyboard_done(UiState *s, uint32_t nowMs);
 int  ui_take_chat_request(UiState *s);
 
 // Builds a "3DSA" packet into out (at least UI_ACTION_MAX bytes); returns its
-// length. text/textLen are used by UI_ACT_MENU_TEXT and UI_ACT_CHAT only
-// (b = text length, then the layout u16 - 0 for chat - and the text).
-#define UI_ACTION_MAX (10 + UI_CHAT_MAX_TEXT)
-int  ui_build_action(uint8_t *out, uint8_t seq, const UiAction *act, const char *text, int textLen);
+// length. text/textLen are used by UI_ACT_MENU_TEXT, UI_ACT_CHAT and
+// UI_ACT_WAYPOINT (b = text length). proto = the game's protocol version:
+// with 4, menu actions carry the high byte of the item index.
+#define UI_ACTION_MAX (11 + UI_CHAT_MAX_TEXT)
+#define UI_WP_MAX_NAME 32
+int  ui_build_action(uint8_t *out, uint8_t seq, const UiAction *act, const char *text, int textLen, int proto);
+
+// ---- protocol 4 ----
+int  ui_parse_settings(UiState *s, const uint8_t *p, int len);
+int  ui_parse_container(UiState *s, const uint8_t *p, int len);
+int  ui_parse_waypoints(UiState *s, const uint8_t *p, int len);
+void ui_default_settings(UiSettings *set);
+// 1 while a container (chest, furnace...) replaces the inventory on the bottom screen.
+int  ui_container_active(const UiState *s);
+// What the screens show right now (connected, in a world, no menu or container
+// in the way): the inventory on the top screen / the map on the bottom one.
+int  ui_top_shows_inventory(const UiState *s);
+int  ui_bottom_shows_map(const UiState *s);
+// 1 while a screen is set to Off in the settings and has nothing else to show
+// (top = 1: the top screen). main.c switches its backlight off.
+int  ui_screen_dark(const UiState *s, int top);
+// 1 (once) when the map on the bottom screen was held long enough: open the
+// keyboard for a name, then send UI_ACT_WAYPOINT with *x, *z.
+int  ui_take_waypoint_request(UiState *s, int32_t *x, int32_t *z);
+// A quick command was tapped: its text (UTF-8) and length; 0 if none.
+int  ui_take_command(UiState *s, const char **text, int *len);
+// The stylus is ignored until it is lifted (a touch that only woke the screens).
+void ui_ignore_touch(UiState *s);
+// 1 (once) after something happened that should light dimmed or dark
+// screens: a menu or container opened, the player was hit.
+int  ui_take_wake(UiState *s);
+// Waiting screen: 1 while the connection help is shown (no game heard for 20 s).
+int  ui_help_showing(const UiState *s);
+// Waiting screen touch; returns 1 when "Enter PC address" was tapped.
+int  ui_waiting_touch(UiState *s, int down, int x, int y);
+void ui_set_pc_addr(UiState *s, const char *addr);
 // Enters / leaves battery saver mode (also reachable via the touch button).
 void ui_set_saver(UiState *s, int on);
 // The soft byte to put into the input packet: what is held now, plus Pick

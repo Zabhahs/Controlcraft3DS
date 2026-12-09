@@ -24,6 +24,21 @@ final class FakePad implements AutoCloseable {
 	final byte[][] logoParts = new byte[32][];
 	volatile Menu menu;
 	private Menu pending;
+	volatile byte[] settings;   // last SETTINGS payload
+	volatile int settingsPackets, containerPackets, waypointPackets;
+	volatile Container container;
+	private Container pendingContainer;
+	volatile byte[] waypoints;
+
+	static final class Slot {
+		int x, y, item, count, damage, flags;
+	}
+
+	static final class Container {
+		int rev, layout, flags, w, h;
+		String title;
+		Slot[] slots;
+	}
 
 	static final class MenuItem {
 		int kind, flags, x, y, w, h, bx, by, bw, bh, value;
@@ -40,11 +55,19 @@ final class FakePad implements AutoCloseable {
 
 	private final DatagramSocket socket;
 	private volatile SocketAddress pc;
-	private volatile byte[] input = inputPacket(0, 0, 0, 0, 0, 0);
+	private volatile byte[] input;
 	private volatile boolean running = true;
 	private int actionSeq;
+	final int protocol;
 
 	FakePad() throws IOException {
+		this(4);
+	}
+
+	/** protocol 3 sends the old 21-byte input packet, so the mod must fall back to the version 3 formats. */
+	FakePad(int protocol) throws IOException {
+		this.protocol = protocol;
+		input = inputPacket(0, 0, 0, 0, 0, 0);
 		socket = new DatagramSocket(8889, java.net.InetAddress.getLoopbackAddress());
 		socket.setSoTimeout(100);
 		Thread thread = new Thread(this::run, "fake 3DS");
@@ -54,6 +77,34 @@ final class FakePad implements AutoCloseable {
 
 	void setInput(int keys, int circleX, int circleY, int cStickX, int cStickY, int soft) {
 		input = inputPacket(keys, circleX, circleY, cStickX, cStickY, soft);
+	}
+
+	/** A touch gesture in the container view (action 7): op 1 quick move, 2 move, 3 throw, 4 take all, 5 store all, 6 store same. */
+	void containerAction(int op, int s1, int s2) {
+		Container c = container;
+		ByteBuffer b = ByteBuffer.allocate(14).order(ByteOrder.LITTLE_ENDIAN);
+		b.put(new byte[] {'3', 'D', 'S', 'A'}).put((byte) ++actionSeq).put((byte) 7).put((byte) op).put((byte) 0);
+		b.putShort((short) (c == null ? 0 : c.layout)).putShort((short) s1).putShort((short) s2);
+		for (int i = 0; i < 3; i++) send(b.array());
+	}
+
+	/** Press and hold on the bottom-screen map, then a name typed (action 8). */
+	void makeWaypoint(int x, int z, String name) {
+		byte[] utf = name.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+		ByteBuffer b = ByteBuffer.allocate(18 + utf.length).order(ByteOrder.LITTLE_ENDIAN);
+		b.put(new byte[] {'3', 'D', 'S', 'A'}).put((byte) ++actionSeq).put((byte) 8).put((byte) 0).put((byte) utf.length);
+		b.putShort((short) 0).putInt(x).putInt(z).put(utf);
+		for (int i = 0; i < 3; i++) send(b.array());
+	}
+
+	/** What the 3DS sends to a PC address typed in by hand, from its own port, while it waits. */
+	void find(int port) {
+		try (DatagramSocket s = new DatagramSocket()) {
+			byte[] data = {'3', 'D', 'S', 'F'};
+			s.send(new DatagramPacket(data, 4, java.net.InetAddress.getLoopbackAddress(), port));
+		} catch (IOException ignored) {
+			// the test checks the outcome
+		}
 	}
 
 	/** What the 3DS sends to every game in its chooser. */
@@ -75,8 +126,11 @@ final class FakePad implements AutoCloseable {
 	void menuTap(int index, int across) {
 		Menu m = menu;
 		ByteBuffer b = ByteBuffer.allocate(10).order(ByteOrder.LITTLE_ENDIAN);
+		ByteBuffer b4 = ByteBuffer.allocate(11).order(ByteOrder.LITTLE_ENDIAN);
+		if (protocol >= 4) b = b4;
 		b.put(new byte[] {'3', 'D', 'S', 'A'}).put((byte) ++actionSeq).put((byte) 4).put((byte) index).put((byte) across);
 		b.putShort((short) (m == null ? 0 : m.layout));
+		if (protocol >= 4) b.put((byte) (index >> 8));
 		for (int i = 0; i < 3; i++) send(b.array());
 	}
 
@@ -92,9 +146,12 @@ final class FakePad implements AutoCloseable {
 	void menuText(int index, String text) {
 		Menu m = menu;
 		byte[] utf = text.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-		ByteBuffer b = ByteBuffer.allocate(10 + utf.length).order(ByteOrder.LITTLE_ENDIAN);
+		int head = protocol >= 4 ? 11 : 10;
+		ByteBuffer b = ByteBuffer.allocate(head + utf.length).order(ByteOrder.LITTLE_ENDIAN);
 		b.put(new byte[] {'3', 'D', 'S', 'A'}).put((byte) ++actionSeq).put((byte) 5).put((byte) index).put((byte) utf.length);
-		b.putShort((short) (m == null ? 0 : m.layout)).put(utf);
+		b.putShort((short) (m == null ? 0 : m.layout));
+		if (protocol >= 4) b.put((byte) (index >> 8));
+		b.put(utf);
 		for (int i = 0; i < 3; i++) send(b.array());
 	}
 
@@ -162,6 +219,16 @@ final class FakePad implements AutoCloseable {
 			case 8 -> {
 				if (p.length == 1025 && p[0] >= 0 && p[0] < 48) skinParts[p[0]] = p;
 			}
+			case 10 -> {
+				settings = p;
+				settingsPackets++;
+			}
+			case 11 -> recordContainer(in);
+			case 12 -> {
+				if (p.length < 1 || p.length != 1 + (p[0] & 0xFF) * 32) throw new IllegalStateException("waypoint packet of " + p.length + " bytes");
+				waypoints = p;
+				waypointPackets++;
+			}
 			default -> { }
 		}
 	}
@@ -171,7 +238,16 @@ final class FakePad implements AutoCloseable {
 		int rev = in.getShort() & 0xFFFF, layout = in.getShort() & 0xFFFF;
 		int menuFlags = in.get();
 		boolean open = (menuFlags & 1) != 0;
-		int total = in.get() & 0xFF, first = in.get() & 0xFF, count = in.get() & 0xFF;
+		int total, first, count;
+		if (protocol >= 4) {
+			total = in.getShort() & 0xFFFF;
+			first = in.getShort() & 0xFFFF;
+			count = in.getShort() & 0xFFFF;
+		} else {
+			total = in.get() & 0xFF;
+			first = in.get() & 0xFF;
+			count = in.get() & 0xFF;
+		}
 		Menu m = pending;
 		if (m == null || m.rev != rev) {
 			m = new Menu();
@@ -211,6 +287,40 @@ final class FakePad implements AutoCloseable {
 		menu = m;
 	}
 
+	private void recordContainer(ByteBuffer in) {
+		containerPackets++;
+		int rev = in.getShort() & 0xFFFF, layout = in.getShort() & 0xFFFF, flags = in.get() & 0xFF;
+		int w = in.getShort() & 0xFFFF, h = in.getShort() & 0xFFFF;
+		int total = in.get() & 0xFF, first = in.get() & 0xFF, count = in.get() & 0xFF;
+		byte[] title = new byte[in.get() & 0xFF];
+		in.get(title);
+		Container c = pendingContainer;
+		if (c == null || c.rev != rev || c.slots.length != total) {
+			c = new Container();
+			c.rev = rev;
+			c.slots = new Slot[total];
+			pendingContainer = c;
+		}
+		c.layout = layout;
+		c.flags = flags;
+		c.w = w;
+		c.h = h;
+		c.title = new String(title, java.nio.charset.StandardCharsets.US_ASCII);
+		for (int i = 0; i < count; i++) {
+			Slot s = new Slot();
+			s.x = in.getShort();
+			s.y = in.getShort();
+			s.item = in.getShort() & 0xFFFF;
+			s.count = in.get() & 0xFF;
+			s.damage = in.get() & 0xFF;
+			s.flags = in.get() & 0xFF;
+			if (first + i < c.slots.length) c.slots[first + i] = s;
+		}
+		if (in.hasRemaining()) throw new IllegalStateException("container packet has " + in.remaining() + " stray bytes");
+		for (Slot s : c.slots) if (s == null) return;
+		container = c;
+	}
+
 	static long key(int cx, int cz) {
 		return ((long) cx << 32) | (cz & 0xFFFFFFFFL);
 	}
@@ -225,11 +335,12 @@ final class FakePad implements AutoCloseable {
 		}
 	}
 
-	private static byte[] inputPacket(int keys, int cx, int cy, int sx, int sy, int soft) {
-		ByteBuffer b = ByteBuffer.allocate(21).order(ByteOrder.LITTLE_ENDIAN);
+	private byte[] inputPacket(int keys, int cx, int cy, int sx, int sy, int soft) {
+		ByteBuffer b = ByteBuffer.allocate(protocol >= 4 ? 23 : 21).order(ByteOrder.LITTLE_ENDIAN);
 		b.put(new byte[] {'3', 'D', 'S', 'P'}).putInt(keys);
 		b.putShort((short) cx).putShort((short) cy).putShort((short) sx).putShort((short) sy);
 		b.putShort((short) 0).putShort((short) 0).put((byte) soft);
+		if (protocol >= 4) b.put((byte) 0xFF).put((byte) protocol); // battery unknown, then the version
 		return b.array();
 	}
 

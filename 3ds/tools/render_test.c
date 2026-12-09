@@ -18,8 +18,10 @@
 
 #include "../source/ui.h"
 #include "../source/cache.h"
+#include "../source/led.h"
 
 static UiState ui;
+static uint8_t helloVer;
 static uint8_t top[UI_TOP_W * UI_TOP_H * 3], bot[UI_BOT_W * UI_BOT_H * 3];
 static const char *outDir = ".";
 static int failures = 0;
@@ -253,8 +255,8 @@ static void finish_soft_tap(void)
 static UiAction tap_slot(int slot)
 {
 	int x, y;
-	ui_slot_rect(slot, &x, &y);
-	CHECK(ui_slot_at(x + 17, y + 17) == slot);
+	ui_slot_rect(&ui, slot, &x, &y);
+	CHECK(ui_slot_at(&ui, x + 17, y + 17) == slot);
 	return tap(x + 17, y + 17);
 }
 
@@ -331,8 +333,8 @@ static void test_drag(void)
 	CHECK(inv[2].id == 1 && inv[22].id == 0 && inv[3].id == 2 && inv[9].id != 0 && inv[10].id != 0 && inv[23].id == 0);
 
 	// ---- drag slot 2 (stone x64) onto the empty slot 22: swap on release, nothing before ----
-	ui_slot_rect(2, &x0, &y0);
-	ui_slot_rect(22, &x1, &y1);
+	ui_slot_rect(&ui, 2, &x0, &y0);
+	ui_slot_rect(&ui, 22, &x1, &y1);
 	ui.dirtyBot = 0;
 	ui_touch(&ui, 1, x0 + 17, y0 + 17, &a);
 	CHECK(a.type == UI_ACT_NONE && ui.pressSlot == 2 && !ui.dragging && !ui.dirtyBot);
@@ -372,8 +374,8 @@ static void test_drag(void)
 	CHECK(a.type == UI_ACT_NONE);
 
 	// ---- drag slot 3 onto the Drop button: action 3 for the source slot ----
-	ui_slot_rect(3, &x0, &y0);
-	ui_button_rect(UI_BTN_DROP, &bx, &by, &bw, &bh);
+	ui_slot_rect(&ui, 3, &x0, &y0);
+	ui_button_rect(&ui, UI_BTN_DROP, &bx, &by, &bw, &bh);
 	ui_touch(&ui, 1, x0 + 17, y0 + 17, &a);
 	ui_touch(&ui, 1, x0 + 30, y0 + 30, &a);
 	ui_touch(&ui, 1, bx + bw / 2, by + bh / 2, &a);
@@ -387,7 +389,7 @@ static void test_drag(void)
 	// ---- dragged off to nowhere: the item is just selected (as a tap would) ----
 	ui_touch(&ui, 1, x0 + 17, y0 + 17, &a);
 	ui_touch(&ui, 1, 200, 6, &a);                       // the panel's title strip: no slot, no button
-	CHECK(ui.dragging && ui_slot_at(200, 6) < 0 && ui_button_at(200, 6) < 0);
+	CHECK(ui.dragging && ui_slot_at(&ui, 200, 6) < 0 && ui_button_at(&ui, 200, 6) < 0);
 	ui_touch(&ui, 0, 0, 0, &a);
 	CHECK(a.type == UI_ACT_NONE && ui.selSlot == 3);
 	a = tap_slot(3);                                    // tap it again: hotbar select, deselect
@@ -396,7 +398,7 @@ static void test_drag(void)
 	// ---- tap, then a wobbly second "tap" that leaves the slot and comes back: still a swap ----
 	a = tap_slot(9);
 	CHECK(a.type == UI_ACT_NONE && ui.selSlot == 9);
-	ui_slot_rect(10, &x0, &y0);
+	ui_slot_rect(&ui, 10, &x0, &y0);
 	ui_touch(&ui, 1, x0 + 17, y0 + 17, &a);
 	ui_touch(&ui, 1, x0 + 17, y0 + 27, &a);             // 10 px inside the slot: counts as a drag
 	CHECK(ui.dragging && ui.selSlot == 9);
@@ -405,8 +407,8 @@ static void test_drag(void)
 	CHECK(a.type == UI_ACT_SWAP && a.a == 9 && a.b == 10 && ui.selSlot == -1);
 
 	// ---- an empty slot cannot be picked up ----
-	ui_slot_rect(22, &x0, &y0);
-	ui_slot_rect(23, &x1, &y1);
+	ui_slot_rect(&ui, 22, &x0, &y0);
+	ui_slot_rect(&ui, 23, &x1, &y1);
 	ui_touch(&ui, 1, x0 + 17, y0 + 17, &a);
 	ui_touch(&ui, 1, x1 + 17, y1 + 17, &a);
 	CHECK(!ui.dragging);
@@ -414,7 +416,7 @@ static void test_drag(void)
 	CHECK(a.type == UI_ACT_NONE && ui.selSlot == -1);
 
 	// ---- the inventory becomes unavailable while an item is carried: nothing is sent ----
-	ui_slot_rect(2, &x0, &y0);
+	ui_slot_rect(&ui, 2, &x0, &y0);
 	ui_touch(&ui, 1, x0 + 17, y0 + 17, &a);
 	ui_touch(&ui, 1, x0 + 60, y0 - 40, &a);
 	CHECK(ui.dragging);
@@ -431,8 +433,8 @@ static void test_drag(void)
 		uint8_t bit = which ? UI_SOFT_SWAP : UI_SOFT_PICK;
 		t += 10000;
 		ui_tick(&ui, t);
-		ui_button_rect(btn, &bx, &by, &bw, &bh);
-		CHECK(ui_button_at(bx, by) == btn && ui_button_at(bx + bw - 1, by + bh - 1) == btn && ui_button_at(bx + bw / 2, by + bh / 2) == btn);
+		ui_button_rect(&ui, btn, &bx, &by, &bw, &bh);
+		CHECK(ui_button_at(&ui, bx, by) == btn && ui_button_at(&ui, bx + bw - 1, by + bh - 1) == btn && ui_button_at(&ui, bx + bw / 2, by + bh / 2) == btn);
 		ui_touch(&ui, 1, bx + bw / 2, by + bh / 2, &a);
 		CHECK(a.type == UI_ACT_NONE && ui.soft == bit && ui_soft_bits(&ui) == bit && ui_soft_pending(&ui));
 		ui_touch(&ui, 0, 0, 0, &a);                     // lifted within the same poll
@@ -451,7 +453,7 @@ static void test_drag(void)
 	// held longer than that: reported for as long as it is held
 	t += 10000;
 	ui_tick(&ui, t);
-	ui_button_rect(UI_BTN_PICK, &bx, &by, &bw, &bh);
+	ui_button_rect(&ui, UI_BTN_PICK, &bx, &by, &bw, &bh);
 	ui_touch(&ui, 1, bx + 5, by + 5, &a);
 	ui_soft_sent(&ui); ui_soft_sent(&ui);
 	ui_tick(&ui, t + 2000);
@@ -464,7 +466,7 @@ static void test_drag(void)
 		static const char *const names[UI_BTN_COUNT] = {"Perspective", "Swap hands", "Drop", "Chat", "Battery saver"};
 		int prevEnd = 0;
 		for (int i = 0; i < UI_BTN_COUNT; i++) {
-			ui_button_rect(i, &bx, &by, &bw, &bh);
+			ui_button_rect(&ui, i, &bx, &by, &bw, &bh);
 			printf("button %-13s text %d px in %d px\n", names[i], ui_text_width(&ui, names[i], 1), bw);
 			CHECK(ui_text_width(&ui, names[i], 1) <= bw - 8);
 			CHECK(bx >= prevEnd && bx + bw <= UI_BOT_W && bw >= 44 && bh >= 30);   // no overlap, on screen, tappable
@@ -479,13 +481,13 @@ static void test_drag(void)
 		uint8_t out[UI_ACTION_MAX];
 		t += 10000;
 		ui_tick(&ui, t);
-		ui_button_rect(UI_BTN_DROP, &bx, &by, &bw, &bh);
+		ui_button_rect(&ui, UI_BTN_DROP, &bx, &by, &bw, &bh);
 		a = tap_slot(9);                                // select a stack in the main inventory
 		CHECK(a.type == UI_ACT_NONE && ui.selSlot == 9);
 		ui_touch(&ui, 1, bx + bw / 2, by + bh / 2, &a); // stylus down: acts at once
 		CHECK(a.type == UI_ACT_DROP && a.a == 9 && a.b == 1 && ui.selSlot == 9);
 		CHECK(ui.soft == UI_SOFT_DROP && ui_soft_bits(&ui) == UI_SOFT_DROP);
-		CHECK(ui_build_action(out, 7, &a, NULL, 0) == 8 && memcmp(out, "3DSA\x07\x03\x09\x01", 8) == 0);
+		CHECK(ui_build_action(out, 7, &a, NULL, 0, 3) == 8 && memcmp(out, "3DSA\x07\x03\x09\x01", 8) == 0);
 		ui_draw_bottom(&ui, bot);
 		write_bmp("62_drop_held_bottom", bot, UI_BOT_W, UI_BOT_H);
 		for (int k = 0; k < 30; k++) {                  // held for a long time: nothing more from the 3DS
@@ -558,7 +560,7 @@ static void test_drag(void)
 
 	// ---- Chat button: asks main.c for the keyboard once; the typed line goes out as action 6 ----
 	CHECK(!ui_take_chat_request(&ui));
-	ui_button_rect(UI_BTN_CHAT, &bx, &by, &bw, &bh);
+	ui_button_rect(&ui, UI_BTN_CHAT, &bx, &by, &bw, &bh);
 	a = tap(bx + bw / 2, by + bh / 2);
 	CHECK(a.type == UI_ACT_NONE && ui.soft == 0 && !ui.saver);
 	CHECK(ui_take_chat_request(&ui) == 1 && ui_take_chat_request(&ui) == 0);
@@ -566,17 +568,17 @@ static void test_drag(void)
 		uint8_t out[UI_ACTION_MAX + 8];
 		static const char line[] = "/time set day";
 		char big[200];
-		UiAction chat = {UI_ACT_CHAT, 0, 0, 0};
+		UiAction chat = {.type = UI_ACT_CHAT};
 		memset(out, 0xEE, sizeof(out));
-		int n = ui_build_action(out, 0x5A, &chat, line, 13);
+		int n = ui_build_action(out, 0x5A, &chat, line, 13, 3);
 		CHECK(n == 23 && memcmp(out, "3DSA", 4) == 0 && out[4] == 0x5A && out[5] == 6 && out[6] == 0 && out[7] == 13
 			&& out[8] == 0 && out[9] == 0 && memcmp(out + 10, line, 13) == 0 && out[23] == 0xEE);
 		memset(big, 'x', sizeof(big));
 		memset(out, 0xEE, sizeof(out));
-		n = ui_build_action(out, 1, &chat, big, 200);            // never more than 120 bytes of text
-		CHECK(UI_ACTION_MAX == 130 && n == 130 && out[7] == 120 && out[129] == 'x' && out[130] == 0xEE);
-		UiAction text = {UI_ACT_MENU_TEXT, 3, 0, 7};
-		n = ui_build_action(out, 2, &text, big, 200);            // menu text boxes keep their 64
+		n = ui_build_action(out, 1, &chat, big, 200, 3);            // never more than 120 bytes of text
+		CHECK(UI_ACTION_MAX == 131 && n == 130 && out[7] == 120 && out[129] == 'x' && out[130] == 0xEE);
+		UiAction text = {.type = UI_ACT_MENU_TEXT, .a = 3, .item = 3, .layout = 7};
+		n = ui_build_action(out, 2, &text, big, 200, 3);            // menu text boxes keep their 64
 		CHECK(n == 74 && out[5] == 5 && out[6] == 3 && out[7] == 64 && out[8] == 7);
 	}
 	ui_set_saver(&ui, 1);                                       // no chat from battery saver
@@ -650,7 +652,7 @@ static void test_menus(void)
 	CHECK(a.type == UI_ACT_NONE);
 	ui_touch(&ui, 0, 0, 0, &a);
 	CHECK(a.type == UI_ACT_MENU_TAP && a.a == 1 && a.b == 152 * 255 / 299 && a.layout == 10);
-	n = ui_build_action(out, 7, &a, NULL, 0);
+	n = ui_build_action(out, 7, &a, NULL, 0, 3);
 	{
 		const uint8_t want[10] = {'3', 'D', 'S', 'A', 7, 4, 1, (uint8_t)(152 * 255 / 299), 10, 0};
 		CHECK(n == 10 && memcmp(out, want, 10) == 0);
@@ -662,9 +664,9 @@ static void test_menus(void)
 	CHECK(a.type == UI_ACT_NONE);
 	// old-style actions still build as 8 bytes
 	{
-		UiAction sw = {UI_ACT_SWAP, 3, 9, 0};
+		UiAction sw = {.type = UI_ACT_SWAP, .a = 3, .b = 9};
 		const uint8_t want[8] = {'3', 'D', 'S', 'A', 200, 1, 3, 9};
-		CHECK(ui_build_action(out, 200, &sw, NULL, 0) == 8 && memcmp(out, want, 8) == 0);
+		CHECK(ui_build_action(out, 200, &sw, NULL, 0, 3) == 8 && memcmp(out, want, 8) == 0);
 	}
 
 	// ---- (c) options, sent in 2 parts: nothing changes until it is complete ----
@@ -747,13 +749,13 @@ static void test_menus(void)
 	CHECK(item == 0 && layout == 12 && strcmp(text, "New W") == 0 && strcmp(title, "Select World") == 0);
 	CHECK(!ui_take_keyboard_request(&ui, &item, &layout, &text, &title));   // only once
 	{
-		UiAction ta = {UI_ACT_MENU_TEXT, (uint8_t)item, 0, layout};
+		UiAction ta = {.type = UI_ACT_MENU_TEXT, .a = (uint8_t)item, .item = (uint16_t)item, .layout = layout};
 		const uint8_t want[19] = {'3', 'D', 'S', 'A', 9, 5, 0, 9, 12, 0, 'N', 'e', 'w', ' ', 'W', 'o', 'r', 'l', 'd'};
-		n = ui_build_action(out, 9, &ta, "New World", 9);
+		n = ui_build_action(out, 9, &ta, "New World", 9, 3);
 		CHECK(n == 19 && memcmp(out, want, 19) == 0);
 		char longText[100];
 		memset(longText, 'x', sizeof(longText));
-		n = ui_build_action(out, 9, &ta, longText, 100);
+		n = ui_build_action(out, 9, &ta, longText, 100, 3);
 		CHECK(n == 10 + 64 && out[7] == 64);
 	}
 	// keyboard closed while the stylus is still down: that touch is ignored
@@ -830,6 +832,441 @@ static void test_menus(void)
 
 static int rnd_next(uint32_t *seed);
 
+// ------------------------------------------------------------- protocol 4
+typedef struct { const char *label, *text; } TCmd;
+
+static int send_settings(int flags, int topScr, int botScr, int led, int dim, int off, const TCmd *cmds, int n)
+{
+	pk_begin(10);
+	pk_u8(flags); pk_u8(topScr); pk_u8(botScr); pk_u8(led); pk_u16(dim); pk_u16(off); pk_u8(n);
+	for (int i = 0; i < n; i++) {
+		pk_u8((int)strlen(cmds[i].label)); pk_bytes(cmds[i].label, (int)strlen(cmds[i].label));
+		pk_u8((int)strlen(cmds[i].text)); pk_bytes(cmds[i].text, (int)strlen(cmds[i].text));
+	}
+	return pk_send();
+}
+
+typedef struct { int x, y, id, count, damage, flags; } TCt;
+
+static int send_container(int rev, int layout, int flags, int w, int h, const char *title, const TCt *sl, int total, int first, int count)
+{
+	pk_begin(11);
+	pk_u16(rev); pk_u16(layout); pk_u8(flags); pk_u16(w); pk_u16(h);
+	pk_u8(total); pk_u8(first); pk_u8(count);
+	pk_u8((int)strlen(title)); pk_bytes(title, (int)strlen(title));
+	for (int i = first; i < first + count; i++) {
+		pk_u16(sl[i].x); pk_u16(sl[i].y); pk_u16(sl[i].id); pk_u8(sl[i].count); pk_u8(sl[i].damage); pk_u8(sl[i].flags);
+	}
+	return pk_send();
+}
+
+typedef struct { int x, z, y, r, g, b; const char *ini, *name; } TWp;
+
+static int send_waypoints(const TWp *w, int n)
+{
+	pk_begin(12);
+	pk_u8(n);
+	for (int i = 0; i < n; i++) {
+		pk_i32(w[i].x); pk_i32(w[i].z); pk_u16(w[i].y & 0xFFFF); pk_u8(w[i].r); pk_u8(w[i].g); pk_u8(w[i].b);
+		pk_str(w[i].ini, 3); pk_str(w[i].name, 16);
+	}
+	return pk_send();
+}
+
+// STATE with the protocol 4 extension (hurt seq + colour, effect colours).
+static void send_state4(int hurtSeq, int hr, int hg, int hb, const uint8_t (*eff)[3], int ne)
+{
+	pk_begin(3);
+	pk_u8(3); pk_u16(8);
+	pk_i32((int32_t)floor((PLAYER_X + 0.5) * 16.0)); pk_i32((int32_t)floor((PLAYER_Z - 0.25) * 16.0));
+	pk_u16(64); pk_u8(40); pk_u8(15); pk_u8(13); pk_u8(2); pk_u8(0);
+	pk_u8(hurtSeq); pk_u8(hr); pk_u8(hg); pk_u8(hb); pk_u8(ne);
+	for (int i = 0; i < ne; i++) { pk_u8(eff[i][0]); pk_u8(eff[i][1]); pk_u8(eff[i][2]); }
+	CHECK(pk_send() == 3);
+}
+
+static UiAction ct_drag(int x0, int y0, int x1, int y1)
+{
+	UiAction a, b;
+	ui_touch(&ui, 1, x0, y0, &a);
+	CHECK(a.type == UI_ACT_NONE);
+	ui_touch(&ui, 1, (x0 + x1) / 2, (y0 + y1) / 2, &a);
+	ui_touch(&ui, 1, x1, y1, &a);
+	CHECK(a.type == UI_ACT_NONE);
+	ui_touch(&ui, 0, 0, 0, &b);
+	return b;
+}
+
+static void test_proto4(void)
+{
+	UiAction a;
+	uint8_t out[UI_ACTION_MAX + 8];
+	uint32_t t = 100000;
+	ui_tick(&ui, t);
+	ui_set_pc_version(&ui, 4);
+	CHECK(ui.pcVersion == 4);
+
+	// ---- defaults before the game sends its settings ----
+	CHECK(ui.set.top == UI_SCR_MAP && ui.set.bottom == UI_SCR_INV && ui.set.dimSec == 30 && ui.set.offSec == 60
+		&& (ui.set.flags & UI_SET_COORDS) && !(ui.set.flags & UI_SET_LEFT) && ui.set.nCmds == 0);
+
+	// ---- settings: left-handed, two quick commands ----
+	static const TCmd cmds[] = {{"Day", "/time set day"}, {"", "/home"}, {"Hi all", "Hello everyone!"}};
+	ui.dirtyTop = ui.dirtyBot = 0;
+	CHECK(send_settings(UI_SET_LEFT | UI_SET_COORDS | UI_SET_WAYPOINTS, UI_SCR_MAP, UI_SCR_INV, UI_LED_ALL, 20, 45, cmds, 3) == 10);
+	CHECK(ui.set.flags == (UI_SET_LEFT | UI_SET_COORDS | UI_SET_WAYPOINTS) && ui.set.dimSec == 20 && ui.set.offSec == 45);
+	CHECK(ui.set.nCmds == 3 && strcmp(ui.set.cmds[0].label, "Day") == 0 && ui.set.cmds[1].textLen == 5
+		&& memcmp(ui.set.cmds[2].text, "Hello everyone!", 15) == 0);
+	CHECK(ui.dirtyTop && ui.dirtyBot);
+	ui.dirtyTop = ui.dirtyBot = 0;
+	CHECK(send_settings(UI_SET_LEFT | UI_SET_COORDS | UI_SET_WAYPOINTS, UI_SCR_MAP, UI_SCR_INV, UI_LED_ALL, 20, 45, cmds, 3) == 10);
+	CHECK(!ui.dirtyTop && !ui.dirtyBot);              // the same again: nothing to redraw
+	{
+		int bx, by, bw, bh, sx, sy;
+		ui_button_rect(&ui, UI_BTN_PICK, &bx, &by, &bw, &bh);
+		CHECK(bx == UI_BOT_W - 2 - 68 && bw == 68);       // mirrored button row
+		ui_slot_rect(&ui, 40, &sx, &sy);                  // off hand: mirrored
+		CHECK(sx == UI_BOT_W - UI_OFFHAND_X - UI_SLOT);
+		ui_slot_rect(&ui, 0, &sx, &sy);                   // hotbar: not mirrored
+		CHECK(sx == UI_GRID_X);
+		CHECK(ui_slot_at(&ui, UI_BOT_W - UI_OFFHAND_X - 10, UI_ARMOR_Y + 10) == 40);
+	}
+	shot("50_left_handed");
+	// malformed settings are rejected whole
+	{
+		uint8_t good[600];
+		send_settings(UI_SET_LEFT | UI_SET_COORDS | UI_SET_WAYPOINTS, UI_SCR_MAP, UI_SCR_INV, UI_LED_ALL, 20, 45, cmds, 3);
+		int goodLen = pktLen;
+		memcpy(good, pkt, (size_t)goodLen);
+		for (int cut = 0; cut < goodLen; cut++) CHECK(ui_packet(&ui, good, cut) == 0);
+		good[5 + 8] = 9;                                   // 9 commands
+		CHECK(ui_packet(&ui, good, goodLen) == 0);
+		good[5 + 8] = 3;
+		good[5 + 9 + 1 + 3] = 0;                           // empty command text
+		CHECK(ui_packet(&ui, good, goodLen) == 0);
+		CHECK(ui.set.flags & UI_SET_LEFT);                 // still the left-handed settings
+	}
+
+	// ---- quick commands: Chat opens the list ----
+	{
+		int bx, by, bw, bh, rx, ry, rw, rh;
+		ui_button_rect(&ui, UI_BTN_CHAT, &bx, &by, &bw, &bh);
+		a = tap(bx + 5, by + 5);
+		CHECK(a.type == UI_ACT_NONE && ui.cmdOpen && !ui_take_chat_request(&ui));
+		shot("51_quick_commands");
+		CHECK(ui_cmd_row_rect(&ui, 1, &rx, &ry, &rw, &rh) && !ui_cmd_row_rect(&ui, 4, &rx, &ry, &rw, &rh));
+		a = tap(rx + 10, ry + 5);
+		const char *txt = NULL;
+		int tl = 0;
+		CHECK(!ui.cmdOpen && ui_take_command(&ui, &txt, &tl) && tl == 13 && memcmp(txt, "/time set day", 13) == 0);
+		CHECK(!ui_take_command(&ui, &txt, &tl));          // once
+		tap(bx + 5, by + 5);
+		ui_cmd_row_rect(&ui, 0, &rx, &ry, &rw, &rh);
+		tap(rx + 10, ry + 5);                             // "Type a message..."
+		CHECK(!ui.cmdOpen && ui_take_chat_request(&ui));
+		tap(bx + 5, by + 5);
+		CHECK(ui.cmdOpen);
+		a = tap(5, 5);                                    // outside the rows: closes, nothing else
+		CHECK(!ui.cmdOpen && a.type == UI_ACT_NONE && !ui_take_chat_request(&ui) && !ui_take_command(&ui, &txt, &tl));
+	}
+
+	// ---- waypoints ----
+	static const TWp wps[] = {
+		{PLAYER_X + 20, PLAYER_Z - 15, 70, 0xFF, 0x55, 0x55, "B", "Base"},
+		{PLAYER_X - 40, PLAYER_Z + 30, 60, 0x55, 0x55, 0xFF, "M", "Mine"},
+		{PLAYER_X + 900, PLAYER_Z - 200, 64, 0xFF, 0xFF, 0x55, "V", "Village"},
+	};
+	ui.dirtyTop = 0;
+	CHECK(send_waypoints(wps, 3) == 12 && ui.nWaypoints == 3 && ui.dirtyTop);
+	CHECK(strcmp(ui.waypoints[2].name, "Village") == 0 && ui.waypoints[0].x == PLAYER_X + 20);
+	pk_begin(12); pk_u8(33); for (int i = 0; i < 33 * 32; i++) pk_u8(0);   // too many
+	CHECK(ui_packet(&ui, pkt, pktLen) == 0 && ui.nWaypoints == 3);
+	pk_begin(12); pk_u8(2); pk_i32(1);                            // short
+	CHECK(pk_send() == 0);
+	shot("52_waypoints");
+
+	// ---- top = inventory, bottom = map, right-handed, no coordinates ----
+	CHECK(send_settings(UI_SET_WAYPOINTS, UI_SCR_INV, UI_SCR_MAP, UI_LED_DAMAGE, 30, 60, NULL, 0) == 10);
+	CHECK(ui_top_shows_inventory(&ui) && ui_bottom_shows_map(&ui) && !ui_top_is_map(&ui) && !ui_top_wants_stereo(&ui));
+	CHECK(!ui_screen_dark(&ui, 1) && !ui_screen_dark(&ui, 0));
+	shot("53_inventory_top_map_bottom");
+	{
+		// press and hold on the bottom map: a waypoint where the stylus is
+		ui_tick(&ui, t += 10);
+		ui_touch(&ui, 1, 200, 50, &a);
+		CHECK(ui.mapPress && a.type == UI_ACT_NONE);
+		ui_tick(&ui, t += 300);
+		ui_touch(&ui, 1, 201, 51, &a);                    // a little wobble is fine
+		CHECK(ui.mapPress && !ui.wpWanted);
+		shot("53b_map_hold");
+		ui_tick(&ui, t += 310);
+		ui_touch(&ui, 1, 200, 50, &a);
+		int32_t wx = 0, wz = 0;
+		CHECK(!ui.mapPress && ui_take_waypoint_request(&ui, &wx, &wz) && !ui_take_waypoint_request(&ui, &wx, &wz));
+		// player at x 100.5 (map pixel 201), z -200.25 (pixel -401); the map is 320 x 202
+		printf("waypoint request at %d, %d\n", (int)wx, (int)wz);
+		CHECK(wx == 120 && wz == -226);
+		ui_touch(&ui, 0, 0, 0, &a);
+		UiAction w = {.type = UI_ACT_WAYPOINT, .x = wx, .z = wz};
+		int n = ui_build_action(out, 3, &w, "Tower", 5, 4);
+		static const uint8_t want[23] = {'3', 'D', 'S', 'A', 3, 8, 0, 5, 0, 0, 120, 0, 0, 0, 0x1E, 0xFF, 0xFF, 0xFF, 'T', 'o', 'w', 'e', 'r'};
+		CHECK(n == 23 && memcmp(out, want, 23) == 0);
+		// a drag on the map is not a hold
+		ui_tick(&ui, t += 10);
+		ui_touch(&ui, 1, 100, 100, &a);
+		ui_touch(&ui, 1, 130, 100, &a);
+		ui_tick(&ui, t += 1000);
+		ui_touch(&ui, 1, 130, 100, &a);
+		ui_touch(&ui, 0, 0, 0, &a);
+		CHECK(!ui_take_waypoint_request(&ui, &wx, &wz));
+		// the button bar still works under the map
+		int bx, by, bw, bh;
+		ui_button_rect(&ui, UI_BTN_PICK, &bx, &by, &bw, &bh);
+		ui_touch(&ui, 1, bx + 5, by + 5, &a);
+		CHECK(ui.soft == UI_SOFT_PICK && !ui.mapPress);
+		ui_touch(&ui, 0, 0, 0, &a);
+		finish_soft_tap();
+	}
+	// screens set to Off
+	CHECK(send_settings(UI_SET_COORDS, UI_SCR_OFF, UI_SCR_OFF, UI_LED_OFF, 0, 0, NULL, 0) == 10);
+	CHECK(ui_screen_dark(&ui, 1) && ui_screen_dark(&ui, 0) && !ui_top_is_map(&ui) && !ui_bottom_shows_map(&ui));
+	CHECK(send_settings(UI_SET_COORDS | UI_SET_WAYPOINTS, UI_SCR_MAP, UI_SCR_INV, UI_LED_ALL, 30, 60, NULL, 0) == 10);
+	CHECK(ui_top_is_map(&ui) && !ui_screen_dark(&ui, 1) && !ui_screen_dark(&ui, 0));
+
+	// ---- containers: a large chest (54 + 36 slots) in two parts ----
+	static TCt chest[90];
+	for (int i = 0; i < 54; i++) chest[i] = (TCt){8 + (i % 9) * 18, 18 + (i / 9) * 18, 0, 0, 0, 0};
+	for (int i = 0; i < 27; i++) chest[54 + i] = (TCt){8 + (i % 9) * 18, 140 + (i / 9) * 18, 0, 0, 0, 2};
+	for (int i = 0; i < 9; i++) chest[81 + i] = (TCt){8 + i * 18, 198, 0, 0, 0, 2};
+	chest[0].id = 1; chest[0].count = 64;
+	chest[1].id = 801; chest[1].count = 1; chest[1].damage = 90; chest[1].flags = 1;
+	chest[10].id = 300; chest[10].count = 16;
+	chest[53].id = 3; chest[53].count = 7;
+	chest[54].id = 2; chest[54].count = 37; chest[54].flags = 2;
+	chest[81].id = 802; chest[81].count = 1; chest[81].damage = 200; chest[81].flags = 2;
+	chest[85].id = 1777; chest[85].count = 3; chest[85].flags = 2;   // no icon yet
+	ui.wake = 0;
+	CHECK(send_container(1, 40, 3, 176, 222, "Large Chest", chest, 90, 0, 50) == 11);
+	CHECK(!ui.ctOpen && !ui_container_active(&ui));   // half of it
+	CHECK(send_container(1, 40, 3, 176, 222, "Large Chest", chest, 90, 50, 40) == 11);
+	CHECK(ui.ctOpen && ui_container_active(&ui) && ui_take_wake(&ui) && !ui_take_wake(&ui));
+	CHECK(!ui_bottom_shows_map(&ui) && !ui_screen_dark(&ui, 0));
+	{
+		UiRequest rq[UI_MAX_REQ];
+		int asked = 0;
+		for (int k = 0; k < 40 && !asked; k++) {          // once a request slot is free
+			int n = ui_requests(&ui, t + (uint32_t)k * 600, rq);
+			for (int i = 0; i < n; i++) if (rq[i].kind == UI_REQ_ICON && rq[i].arg == 1777) asked = 1;
+		}
+		CHECK(asked);                                     // container icons are fetched too
+	}
+	shot("54_chest");
+	{
+		int sx, sy, s2x, s2y;
+		CHECK(ui_ct_slot_rect(&ui, 0, &sx, &sy));
+		printf("chest slot 0 at %d,%d\n", sx, sy);
+		CHECK(sx == (UI_BOT_W - 66 - 8 - 176) / 2 + 8 - 1 && sy == (UI_BOT_H - 222) / 2 + 18 - 1);
+		a = tap(sx + 9, sy + 9);                          // tap = quick move
+		CHECK(a.type == UI_ACT_CONTAINER && a.a == UI_CT_OP_QUICK && a.s1 == 0 && a.layout == 40);
+		int n = ui_build_action(out, 11, &a, NULL, 0, 4);
+		static const uint8_t want[14] = {'3', 'D', 'S', 'A', 11, 7, 1, 0, 40, 0, 0, 0, 0, 0};
+		CHECK(n == 14 && memcmp(out, want, 14) == 0);
+		ui_ct_slot_rect(&ui, 5, &s2x, &s2y);              // drag 0 -> 5: move
+		a = ct_drag(sx + 9, sy + 9, s2x + 9, s2y + 9);
+		CHECK(a.type == UI_ACT_CONTAINER && a.a == UI_CT_OP_MOVE && a.s1 == 0 && a.s2 == 5);
+		ui_ct_slot_rect(&ui, 1, &sx, &sy);                // drag 1 off the panel: throw
+		ui_touch(&ui, 1, sx + 9, sy + 9, &a);
+		ui_touch(&ui, 1, 10, 120, &a);
+		CHECK(ui.ctDragging == 1);
+		shot("54b_chest_throw");
+		ui_touch(&ui, 0, 0, 0, &a);
+		CHECK(a.type == UI_ACT_CONTAINER && a.a == UI_CT_OP_THROW && a.s1 == 1);
+		ui_ct_slot_rect(&ui, 2, &sx, &sy);
+		a = tap(sx + 9, sy + 9);                          // an empty slot does nothing
+		CHECK(a.type == UI_ACT_NONE);
+		a = ct_drag(sx + 9, sy + 9, 5, 5);                // nor can it be dragged
+		CHECK(a.type == UI_ACT_NONE);
+		int bx, by, bw, bh;
+		CHECK(ui_ct_button_rect(&ui, 2, &bx, &by, &bw, &bh) && bx > 240);
+		a = tap(bx + 5, by + 5);
+		CHECK(a.type == UI_ACT_CONTAINER && a.a == UI_CT_OP_STORE_MATCHING && a.layout == 40);
+		ui_ct_slot_rect(&ui, 81, &sx, &sy);
+		ui_touch(&ui, 1, sx + 9, sy + 9, &a);
+		shot("54c_chest_pressed");
+		ui_touch(&ui, 0, 0, 0, &a);
+		CHECK(a.type == UI_ACT_CONTAINER && a.a == UI_CT_OP_QUICK && a.s1 == 81);
+	}
+	// left-handed: buttons on the left
+	send_settings(UI_SET_LEFT | UI_SET_COORDS, UI_SCR_MAP, UI_SCR_INV, UI_LED_ALL, 30, 60, NULL, 0);
+	{
+		int bx, by, bw, bh;
+		CHECK(ui_ct_button_rect(&ui, 0, &bx, &by, &bw, &bh) && bx == 4);
+	}
+	shot("54d_chest_left_handed");
+	send_settings(UI_SET_COORDS | UI_SET_WAYPOINTS, UI_SCR_MAP, UI_SCR_INV, UI_LED_ALL, 30, 60, NULL, 0);
+	// a resend of the same rev keeps it alive; then the game closes it
+	ui_tick(&ui, t += 1500);
+	CHECK(send_container(1, 40, 3, 176, 222, "Large Chest", chest, 90, 0, 50) == 11);
+	ui_tick(&ui, t += 1500);
+	CHECK(ui.ctOpen);
+	CHECK(send_container(2, 40, 0, 176, 222, "", chest, 0, 0, 0) == 11);
+	CHECK(!ui.ctOpen && !ui_container_active(&ui));
+	// furnace-like: no bulk buttons, centred
+	{
+		static const TCt furnace[3] = {{56, 17, 4, 3, 0, 0}, {56, 53, 3, 12, 0, 0}, {116, 35, 0, 0, 0, 0}};
+		CHECK(send_container(3, 41, 1, 176, 80, "Furnace", furnace, 3, 0, 3) == 11 && ui.ctOpen);
+		int bx, by, bw, bh, sx, sy;
+		CHECK(!ui_ct_button_rect(&ui, 0, &bx, &by, &bw, &bh));
+		CHECK(ui_ct_slot_rect(&ui, 0, &sx, &sy) && sx == (UI_BOT_W - 176) / 2 + 55);
+		shot("55_furnace");
+		ui_tick(&ui, t += UI_CT_TIMEOUT_MS + 100);        // the game stopped sending: closed
+		CHECK(!ui.ctOpen);
+	}
+	// malformed containers
+	{
+		uint8_t good[1200];
+		send_container(4, 42, 3, 176, 222, "Large Chest", chest, 90, 0, 90);
+		CHECK(ui.ctOpen);
+		int goodLen = pktLen;
+		memcpy(good, pkt, (size_t)goodLen);
+		good[5] = 5;                                       // rev 5 so it is not a resend
+		for (int cut = 5 + 13; cut < goodLen; cut++) CHECK(ui_packet(&ui, good, cut) == 0);
+		good[5 + 9] = 129;                                 // too many slots
+		CHECK(ui_packet(&ui, good, goodLen) == 0);
+		good[5 + 9] = 90; good[5 + 10] = 1;                // first + count > total
+		CHECK(ui_packet(&ui, good, goodLen) == 0);
+		good[5 + 10] = 0; good[5 + 5] = 0; good[5 + 6] = 0; // width 0
+		CHECK(ui_packet(&ui, good, goodLen) == 0);
+		CHECK(ui.ct.rev == 4);
+		CHECK(send_container(6, 42, 0, 1, 1, "", chest, 0, 0, 0) == 11 && !ui.ctOpen);
+	}
+
+	// ---- status LED: hurt colour and effect colours ----
+	{
+		static const uint8_t eff[2][3] = {{0x1F, 0x1F, 0xA1}, {0xF8, 0x24, 0x23}};
+		ui.ledFlash = 0; ui.ledChanged = 0; ui.wake = 0;
+		send_state4(5, 0xFF, 0, 0, eff, 0);               // first: just learns the sequence
+		CHECK(!ui.ledFlash && ui.hurtSeq == 5);
+		send_state4(6, 0xFF, 0x80, 0, eff, 2);
+		CHECK(ui.ledFlash && ui.hurtRgb[1] == 0x80 && ui.wake && ui.ledChanged && ui.nEffects == 2 && ui.effects[1][0] == 0xF8);
+		ui.ledFlash = 0; ui.ledChanged = 0;
+		send_state4(6, 0xFF, 0x80, 0, eff, 2);
+		CHECK(!ui.ledFlash && !ui.ledChanged);
+		send_state4(6, 0xFF, 0x80, 0, eff, 0);
+		CHECK(ui.ledChanged && ui.nEffects == 0);
+		// an old game's STATE (no extension) is still fine
+		send_state(3, 8, PLAYER_X + 0.5, PLAYER_Z - 0.25, 64, 40, 15, 13, 2, NULL, 0);
+		CHECK(ui.haveState && ui.nEffects == 0);
+	}
+
+	// ---- long menus: protocol 4 header with 16-bit counts ----
+	{
+		static MI big[150];
+		static char labels[150][24];
+		for (int i = 0; i < 150; i++) {
+			snprintf(labels[i], sizeof(labels[i]), "Entry %d", i);
+			big[i] = (MI){UI_MI_BUTTON, UI_MIF_ACTIVE, 10, 10 + i * 22, 200, 20, 20, 4 + i * 26, 280, 24, 0, labels[i]};
+		}
+		for (int part = 0; part < 5; part++) {
+			int first = part * 30;
+			pk_begin(7);
+			pk_u16(1); pk_u16(77); pk_u8(1); pk_u16(150); pk_u16(first); pk_u16(30);
+			pk_u16(480); pk_u16(270); pk_u16(4 + 150 * 26);
+			pk_u8(5); pk_bytes("Packs", 5);
+			for (int i = first; i < first + 30; i++) {
+				const MI *m = &big[i];
+				pk_u8(m->kind); pk_u8(m->flags);
+				pk_u16(m->tx); pk_u16(m->ty); pk_u16(m->tw); pk_u16(m->th);
+				pk_u16(m->bx); pk_u16(m->by); pk_u16(m->bw); pk_u16(m->bh);
+				pk_u8(0); pk_u8((int)strlen(m->label)); pk_bytes(m->label, (int)strlen(m->label));
+			}
+			CHECK(pk_send() == 7);
+			CHECK(ui.menuOpen == (part == 4));
+		}
+		CHECK(ui.menu.total == 150 && strcmp(ui.menu.items[149].label, "Entry 149") == 0);
+		UiAction m = {.type = UI_ACT_MENU_TAP, .a = (uint8_t)300, .item = 300, .b = 0, .layout = 77};
+		int n = ui_build_action(out, 1, &m, NULL, 0, 4);
+		CHECK(n == 11 && out[6] == (300 & 0xFF) && out[8] == 77 && out[9] == 0 && out[10] == 1);
+		UiAction mt = {.type = UI_ACT_MENU_TEXT, .item = 258, .layout = 77};
+		n = ui_build_action(out, 1, &mt, "abc", 3, 4);
+		CHECK(n == 14 && out[6] == 2 && out[7] == 3 && out[10] == 1 && memcmp(out + 11, "abc", 3) == 0);
+		shot("56_long_menu");
+		ui_set_pc_version(&ui, 3);                        // an old game: a 15-byte header, 96 items at most
+		CHECK(ui.pcVersion == 3);
+		ui_set_pc_version(&ui, 4);
+	}
+
+	// ---- waiting: the connection help only after 20 s without a game ----
+	ui_set_mode(&ui, UI_MODE_WAITING);
+	ui_tick(&ui, t += 1000);
+	CHECK(!ui_help_showing(&ui));
+	ui_tick(&ui, t += UI_HELP_AFTER_MS);
+	CHECK(ui_help_showing(&ui) && ui.dirtyBot);
+	{
+		int hx, hy, hw, hh;
+		ui_help_button_rect(&hx, &hy, &hw, &hh);
+		CHECK(!ui_waiting_touch(&ui, 1, hx + 5, hy + 5) && ui.helpPress);
+		CHECK(ui_waiting_touch(&ui, 0, 0, 0));
+		CHECK(!ui_waiting_touch(&ui, 1, 5, 5) && !ui_waiting_touch(&ui, 0, 0, 0));
+		ui_waiting_touch(&ui, 1, hx + 5, hy + 5);
+		ui_waiting_touch(&ui, 1, 5, 5);                   // slid off: cancelled
+		CHECK(!ui_waiting_touch(&ui, 0, 0, 0));
+	}
+	ui_set_pc_addr(&ui, "192.168.1.20");
+	shot("57_connection_help");
+	ui_disc_hello(&ui, 0x0A00000A, 0xB922, 0, 0, UI_PAIR_NONE, 4, t);   // a game is heard: help goes away
+	CHECK(!ui_help_showing(&ui));
+	ui_set_mode(&ui, UI_MODE_CONNECTED);
+	ui_set_pc_version(&ui, 4);
+	CHECK(ui.set.top == UI_SCR_MAP && !(ui.set.flags & UI_SET_LEFT));   // settings reset per connection
+
+	// ---- notification LED patterns ----
+	{
+		LedPattern lp;
+		static const uint8_t red[3] = {0xFF, 0x20, 0x00};
+		static const uint8_t cols[3][3] = {{0xFF, 0, 0}, {0, 0xFF, 0}, {0, 0, 0xFF}};
+		CHECK(sizeof(LedPattern) == 100);
+		led_flash(&lp, red);
+		CHECK(lp.loopDelay == 0xFF && lp.r[0] == 0xFF && lp.g[0] == 0x20 && lp.r[LED_STEPS - 1] == 0 && lp.r[10] < lp.r[5]);
+		for (int n = 0; n <= 8; n++) {
+			uint8_t many[8][3];
+			memset(many, 0xFF, sizeof(many));
+			led_cycle(&lp, (const uint8_t (*)[3])many, n);
+			int maxv = 0, lit = 0;
+			for (int i = 0; i < LED_STEPS; i++) { if (lp.r[i] > maxv) maxv = lp.r[i]; if (lp.r[i]) lit++; }
+			CHECK(n == 0 ? lit == 0 && lp.loopDelay == 0xFF : maxv <= 0x80 && maxv > 0 && lp.loopDelay == 0);
+		}
+		led_cycle(&lp, cols, 3);
+		CHECK(lp.r[3] > 0 && lp.g[3] == 0 && lp.g[13] > 0 && lp.b[23] > 0 && lp.r[30] == 0 && lp.b[31] == 0);
+		led_off(&lp);
+		CHECK(lp.r[0] == 0 && lp.loopDelay == 0xFF);
+	}
+
+	// ---- random protocol 4 packets: nothing may crash ----
+	{
+		uint32_t seed = 777;
+		for (int i = 0; i < 40000; i++) {
+			int type = 10 + (int)(rnd_next(&seed) % 3), len = 5 + (int)(rnd_next(&seed) % 900);
+			memcpy(pkt, "3DSM", 4);
+			pkt[4] = (uint8_t)type;
+			for (int k = 5; k < len; k++) pkt[k] = (uint8_t)rnd_next(&seed);
+			if (type == 10 && len > 13) { pkt[5 + 1] %= 3; pkt[5 + 2] %= 3; pkt[5 + 8] %= 4; }
+			if (type == 11 && len > 17) { pkt[5 + 4] |= 1; pkt[5 + 9] %= 40; pkt[5 + 10] %= 8; pkt[5 + 11] %= 20; pkt[5 + 12] %= 30;
+				pkt[5 + 5] = (uint8_t)(rnd_next(&seed) % 255); pkt[5 + 6] = (uint8_t)(rnd_next(&seed) % 2); pkt[5 + 7] = (uint8_t)rnd_next(&seed); pkt[5 + 8] = (uint8_t)(rnd_next(&seed) % 2); }
+			if (type == 12 && len > 5) pkt[5] %= 34;
+			ui_packet(&ui, pkt, len);
+			if ((i % 2000) == 0) {
+				ui_tick(&ui, t += 50);
+				ui_touch(&ui, (i / 2000) & 1, (int)(rnd_next(&seed) % 320), (int)(rnd_next(&seed) % 240), &a);
+				ui_draw_top(&ui, top);
+				ui_draw_bottom(&ui, bot);
+			}
+		}
+		ui_set_mode(&ui, UI_MODE_WAITING);
+		ui_set_mode(&ui, UI_MODE_CONNECTED);
+	}
+}
+
 // ------------------------------------------------------------------ pairing
 // An IPv4 address the way recvfrom() delivers it (bytes a, b, c, d in memory).
 static uint32_t ip4(int a, int b, int c, int d)
@@ -856,28 +1293,28 @@ static void test_pairing(void)
 	// ---- hello with a pair code ----
 	{
 		uint8_t h11[12] = {'3', 'D', 'S', 'H', 3, 0x01, 0x00, 0xED, 0x5E, 0xB4, 0x02, 0x77};
-		CHECK(ui_parse_hello(h11, 11, &assets, &code) == 2 && assets == 0x5EED0001u && code == codeA && code == 0x02B4);
-		CHECK(ui_parse_hello(h11, 12, &assets, &code) == 2 && code == codeA);          // longer: still fine
-		CHECK(ui_parse_hello(h11, 10, &assets, &code) == 2 && assets == 0x5EED0001u && code == UI_PAIR_NONE);
-		CHECK(ui_parse_hello(h11, 9, &assets, &code) == 2 && code == UI_PAIR_NONE);    // older mod
-		CHECK(ui_parse_hello(h11, 4, &assets, &code) == 1 && code == UI_PAIR_NONE && assets == 0);
+		CHECK(ui_parse_hello(h11, 11, &assets, &code, &helloVer) == 2 && assets == 0x5EED0001u && code == codeA && code == 0x02B4);
+		CHECK(ui_parse_hello(h11, 12, &assets, &code, &helloVer) == 2 && code == codeA);          // longer: still fine
+		CHECK(ui_parse_hello(h11, 10, &assets, &code, &helloVer) == 2 && assets == 0x5EED0001u && code == UI_PAIR_NONE);
+		CHECK(ui_parse_hello(h11, 9, &assets, &code, &helloVer) == 2 && code == UI_PAIR_NONE);    // older mod
+		CHECK(ui_parse_hello(h11, 4, &assets, &code, &helloVer) == 1 && code == UI_PAIR_NONE && assets == 0);
 		h11[9] = 0xC4;                                                                  // a symbol > 11
-		CHECK(ui_parse_hello(h11, 11, &assets, &code) == 2 && code == UI_PAIR_NONE && assets == 0x5EED0001u);
+		CHECK(ui_parse_hello(h11, 11, &assets, &code, &helloVer) == 2 && code == UI_PAIR_NONE && assets == 0x5EED0001u);
 		h11[9] = 0xB4; h11[10] = 0x12;                                                  // top bits set
-		CHECK(ui_parse_hello(h11, 11, &assets, &code) == 2 && code == UI_PAIR_NONE);
+		CHECK(ui_parse_hello(h11, 11, &assets, &code, &helloVer) == 2 && code == UI_PAIR_NONE);
 		CHECK(ui_pair_valid(0) && ui_pair_valid(0x0BBB) && !ui_pair_valid(0x0C00) && !ui_pair_valid(0x00C0)
 			&& !ui_pair_valid(0x000C) && !ui_pair_valid(0x1000) && !ui_pair_valid(UI_PAIR_NONE));
 	}
 
 	// ---- one PC: connect without asking, after the discovery window ----
 	ui_set_mode(&ui, UI_MODE_CONNECTED);
-	ui_disc_hello(&ui, A, PORT_N, 0, 1, codeA, t);                  // ignored while connected
+	ui_disc_hello(&ui, A, PORT_N, 0, 1, codeA, 4, t);                  // ignored while connected
 	ui_set_mode(&ui, UI_MODE_WAITING);
 	ui_set_pair(&ui, UI_PAIR_NONE);
 	CHECK(!ui_disc_tick(&ui, t, 0, &c) && ui.mode == UI_MODE_WAITING);
-	ui_disc_hello(&ui, A, PORT_N, 0, 0xAAAA0001u, codeA, t);
+	ui_disc_hello(&ui, A, PORT_N, 0, 0xAAAA0001u, codeA, 4, t);
 	CHECK(!ui_disc_tick(&ui, t, 0, &c));
-	ui_disc_hello(&ui, A, PORT_N, 0, 0xAAAA0001u, codeA, t + 1000); // the same PC again: no second entry
+	ui_disc_hello(&ui, A, PORT_N, 0, 0xAAAA0001u, codeA, 4, t + 1000); // the same PC again: no second entry
 	CHECK(!ui_disc_tick(&ui, t + UI_DISC_WINDOW_MS - 1, 0, &c) && ui.mode == UI_MODE_WAITING);
 	CHECK(ui_disc_tick(&ui, t + UI_DISC_WINDOW_MS, 1, &c));        // L + R does not matter with one PC
 	CHECK(c.ip == A && c.port == PORT_N && c.code == codeA && c.assets == 0xAAAA0001u && !c.legacy && ui.mode == UI_MODE_WAITING);
@@ -887,7 +1324,7 @@ static void test_pairing(void)
 
 	// legacy script alone: as before
 	t += 10000;
-	ui_disc_hello(&ui, B, PORT_N, 1, 0, UI_PAIR_NONE, t);
+	ui_disc_hello(&ui, B, PORT_N, 1, 0, UI_PAIR_NONE, 4, t);
 	CHECK(ui_disc_tick(&ui, t + UI_DISC_WINDOW_MS, 0, &c) && c.ip == B && c.legacy && c.code == UI_PAIR_NONE);
 	ui_set_mode(&ui, UI_MODE_LEGACY);
 	ui_set_mode(&ui, UI_MODE_WAITING);
@@ -895,9 +1332,9 @@ static void test_pairing(void)
 	// ---- three PCs, nothing remembered: the chooser ----
 	t += 10000;
 	ui.dirtyTop = ui.dirtyBot = 0;
-	ui_disc_hello(&ui, A, PORT_N, 0, 0xAAAA0001u, codeA, t);
-	ui_disc_hello(&ui, B, PORT_N, 0, 0xBBBB0002u, codeB, t + 400);
-	ui_disc_hello(&ui, C, PORT_N, 0, 0, codeC, t + 900);
+	ui_disc_hello(&ui, A, PORT_N, 0, 0xAAAA0001u, codeA, 4, t);
+	ui_disc_hello(&ui, B, PORT_N, 0, 0xBBBB0002u, codeB, 4, t + 400);
+	ui_disc_hello(&ui, C, PORT_N, 0, 0, codeC, 4, t + 900);
 	CHECK(!ui_disc_tick(&ui, t + 1100, 0, &c) && ui.mode == UI_MODE_WAITING && !ui_top_wants_stereo(&ui));
 	CHECK(!ui_disc_tick(&ui, t + 1200, 0, &c) && ui.mode == UI_MODE_CHOOSER && ui.dirtyTop && ui.dirtyBot && ui_top_wants_stereo(&ui));
 	shot("40_chooser");
@@ -935,7 +1372,7 @@ static void test_pairing(void)
 	CHECK(ui.mode == UI_MODE_CHOOSER);                              // main.c connects; ui.c only reports
 
 	// B and C fall silent: one PC left, but the chooser stays until it is tapped
-	ui_disc_hello(&ui, A, PORT_N, 0, 0xAAAA0001u, codeA, t + 2900);
+	ui_disc_hello(&ui, A, PORT_N, 0, 0xAAAA0001u, codeA, 4, t + 2900);
 	CHECK(!ui_disc_tick(&ui, t + 400 + UI_CAND_EXPIRE_MS, 0, &c) && ui_chooser_row(&ui, 2, &x, &y, &w, &h) == 2);   // exactly 2.5 s: still listed
 	CHECK(!ui_disc_tick(&ui, t + 901 + UI_CAND_EXPIRE_MS, 0, &c) && ui.mode == UI_MODE_CHOOSER);
 	CHECK(ui_chooser_row(&ui, 0, &x, &y, &w, &h) == 0 && ui_chooser_row(&ui, 1, &x, &y, &w, &h) == -1 && ui.chooserFocus == 0);
@@ -946,20 +1383,20 @@ static void test_pairing(void)
 	// ---- remembered code ----
 	t += 20000;
 	ui_set_pair(&ui, codeB);
-	ui_disc_hello(&ui, A, PORT_N, 0, 1, codeA, t);
-	ui_disc_hello(&ui, B, PORT_N, 0, 2, codeB, t + 100);
+	ui_disc_hello(&ui, A, PORT_N, 0, 1, codeA, 4, t);
+	ui_disc_hello(&ui, B, PORT_N, 0, 2, codeB, 4, t + 100);
 	CHECK(ui_disc_tick(&ui, t + 1200, 0, &c) && c.ip == B && ui.mode == UI_MODE_WAITING);   // straight to the known PC
 	CHECK(!ui_disc_tick(&ui, t + 1200, 1, &c) && ui.mode == UI_MODE_CHOOSER);              // L + R: ask anyway
 	ui_set_mode(&ui, UI_MODE_WAITING);
 	t += 20000;
-	ui_disc_hello(&ui, A, PORT_N, 0, 1, codeB, t);                                          // two PCs with the remembered code
-	ui_disc_hello(&ui, B, PORT_N, 0, 2, codeB, t + 100);
+	ui_disc_hello(&ui, A, PORT_N, 0, 1, codeB, 4, t);                                          // two PCs with the remembered code
+	ui_disc_hello(&ui, B, PORT_N, 0, 2, codeB, 4, t + 100);
 	CHECK(!ui_disc_tick(&ui, t + 1200, 0, &c) && ui.mode == UI_MODE_CHOOSER);
 	ui_set_mode(&ui, UI_MODE_WAITING);
 	t += 20000;
 	ui_set_pair(&ui, codeC);                                                                // remembered PC is not there
-	ui_disc_hello(&ui, A, PORT_N, 0, 1, codeA, t);
-	ui_disc_hello(&ui, B, PORT_N, 0, 2, codeB, t + 100);
+	ui_disc_hello(&ui, A, PORT_N, 0, 1, codeA, 4, t);
+	ui_disc_hello(&ui, B, PORT_N, 0, 2, codeB, 4, t + 100);
 	CHECK(!ui_disc_tick(&ui, t + 1200, 0, &c) && ui.mode == UI_MODE_CHOOSER);
 	ui_set_mode(&ui, UI_MODE_WAITING);
 	ui_set_pair(&ui, 0x0C00);                                                               // invalid: same as none
@@ -967,13 +1404,13 @@ static void test_pairing(void)
 
 	// ---- a full table: six rows; the seventh PC is not listed ----
 	t += 20000;
-	ui_disc_hello(&ui, A, PORT_N, 0, 1, codeA, t);
-	ui_disc_hello(&ui, B, PORT_N, 0, 2, codeB, t);
-	ui_disc_hello(&ui, C, PORT_N, 0, 3, UI_PAIR_NONE, t);                                   // older mod: no code
-	ui_disc_hello(&ui, ip4(10, 0, 0, 7), PORT_N, 1, 0, UI_PAIR_NONE, t);                    // legacy script
-	ui_disc_hello(&ui, ip4(192, 168, 100, 200), PORT_N, 0, 4, PAIR(0, 5, 6), t);
-	ui_disc_hello(&ui, ip4(192, 168, 1, 77), PORT_N, 0, 5, PAIR(8, 3, 3), t);
-	ui_disc_hello(&ui, ip4(192, 168, 1, 78), PORT_N, 0, 6, PAIR(1, 1, 1), t);
+	ui_disc_hello(&ui, A, PORT_N, 0, 1, codeA, 4, t);
+	ui_disc_hello(&ui, B, PORT_N, 0, 2, codeB, 4, t);
+	ui_disc_hello(&ui, C, PORT_N, 0, 3, UI_PAIR_NONE, 4, t);                                   // older mod: no code
+	ui_disc_hello(&ui, ip4(10, 0, 0, 7), PORT_N, 1, 0, UI_PAIR_NONE, 4, t);                    // legacy script
+	ui_disc_hello(&ui, ip4(192, 168, 100, 200), PORT_N, 0, 4, PAIR(0, 5, 6), 4, t);
+	ui_disc_hello(&ui, ip4(192, 168, 1, 77), PORT_N, 0, 5, PAIR(8, 3, 3), 4, t);
+	ui_disc_hello(&ui, ip4(192, 168, 1, 78), PORT_N, 0, 6, PAIR(1, 1, 1), 4, t);
 	CHECK(!ui_disc_tick(&ui, t + 1200, 0, &c) && ui.mode == UI_MODE_CHOOSER);
 	CHECK(ui_chooser_row(&ui, 5, &x, &y, &w, &h) == 5 && y + h <= UI_BOT_H && ui_chooser_row(&ui, 6, &x, &y, &w, &h) == -1);
 	shot("41_chooser_six");
@@ -984,7 +1421,7 @@ static void test_pairing(void)
 		#define RND() rnd_next(&seed)
 		for (int i = 0; i < 40000; i++) {
 			t += (uint32_t)(RND() % 400);
-			if (RND() % 3) ui_disc_hello(&ui, ip4(10, 0, 0, RND() % 10), (uint16_t)RND(), RND() % 5 == 0, (uint32_t)RND(), (uint16_t)(RND() % 8 ? RND() & 0x0FFF : RND()), t);
+			if (RND() % 3) ui_disc_hello(&ui, ip4(10, 0, 0, RND() % 10), (uint16_t)RND(), RND() % 5 == 0, (uint32_t)RND(), (uint16_t)(RND() % 8 ? RND() & 0x0FFF : RND()), 4, t);
 			if (RND() % 50 == 0) ui_set_pair(&ui, (uint16_t)RND());
 			int n = 0, picked = ui_disc_tick(&ui, t, RND() % 4 == 0, &c);
 			for (int k = 0; k < UI_MAX_CAND; k++) n += ui.cands[k].used;
@@ -1453,7 +1890,7 @@ static void test_skin_cache(void)
 		n = ui_requests(&ui, t += 400, rq);
 		for (int i = 0; i < n; i++) CHECK(rq[i].kind != UI_REQ_SKIN);
 	}
-	ui_slot_rect(22, &sx, &sy);
+	ui_slot_rect(&ui, 22, &sx, &sy);
 	ui_draw_bottom(&ui, bot);
 	memcpy(plain, bpx(sx + 17, sy + 17), 3);           // built-in slot colour
 
@@ -1462,12 +1899,12 @@ static void test_skin_cache(void)
 		static const uint8_t h9[9] = {'3', 'D', 'S', 'H', 3, 0x01, 0x00, 0xED, 0x5E};
 		uint32_t id = 77;
 		uint16_t pcode;
-		CHECK(ui_parse_hello(h9, 9, &id, &pcode) == 2 && id == ID1);
-		CHECK(ui_parse_hello(h9, 5, &id, &pcode) == 2 && id == 0);
-		CHECK(ui_parse_hello(h9, 8, &id, &pcode) == 2 && id == 0);     // cut short: no id
-		CHECK(ui_parse_hello(h9, 4, &id, &pcode) == 1 && id == 0);     // legacy script
-		CHECK(ui_parse_hello(h9, 3, &id, &pcode) == 0);
-		CHECK(ui_parse_hello((const uint8_t *)"3DSM\3\1\2\3\4", 9, &id, &pcode) == 0);
+		CHECK(ui_parse_hello(h9, 9, &id, &pcode, &helloVer) == 2 && id == ID1);
+		CHECK(ui_parse_hello(h9, 5, &id, &pcode, &helloVer) == 2 && id == 0);
+		CHECK(ui_parse_hello(h9, 8, &id, &pcode, &helloVer) == 2 && id == 0);     // cut short: no id
+		CHECK(ui_parse_hello(h9, 4, &id, &pcode, &helloVer) == 1 && id == 0);     // legacy script
+		CHECK(ui_parse_hello(h9, 3, &id, &pcode, &helloVer) == 0);
+		CHECK(ui_parse_hello((const uint8_t *)"3DSM\3\1\2\3\4", 9, &id, &pcode, &helloVer) == 0);
 	}
 
 	// a 9-byte hello with an assets id: font, skin and icons are dropped
@@ -1555,8 +1992,8 @@ static void test_skin_cache(void)
 
 	// the chooser with the skin's buttons
 	ui_set_mode(&ui, UI_MODE_WAITING);
-	ui_disc_hello(&ui, ip4(192, 168, 1, 20), PORT_N, 0, 1, PAIR(4, 11, 2), t);
-	ui_disc_hello(&ui, ip4(192, 168, 1, 31), PORT_N, 0, 2, PAIR(1, 0, 10), t);
+	ui_disc_hello(&ui, ip4(192, 168, 1, 20), PORT_N, 0, 1, PAIR(4, 11, 2), 4, t);
+	ui_disc_hello(&ui, ip4(192, 168, 1, 31), PORT_N, 0, 2, PAIR(1, 0, 10), 4, t);
 	{
 		UiCand c;
 		CHECK(!ui_disc_tick(&ui, t + UI_DISC_WINDOW_MS, 0, &c) && ui.mode == UI_MODE_CHOOSER);
@@ -1732,7 +2169,7 @@ static void fuzz(void)
 {
 	// Malformed input must never crash or be accepted with a short length.
 	uint32_t seed = 12345;
-	static const int minLen[10] = {0, 5 + 1025, 5 + 768, 5 + 18, 5 + 3 + 520, 5 + 205, 5 + 1058, 5 + 15, 5 + 1025, 5 + 1025};
+	static const int minLen[13] = {0, 5 + 1025, 5 + 768, 5 + 18, 5 + 3 + 520, 5 + 205, 5 + 1058, 5 + 15, 5 + 1025, 5 + 1025, 5 + 9, 5 + 13, 5 + 1};
 	int accepted = 0;
 	static PackCache fz;
 	char fzDir[300];
@@ -1744,7 +2181,7 @@ static void fuzz(void)
 		seed = seed * 1664525u + 1013904223u;
 		int len = (int)((seed >> 8) % 1200);
 		for (int k = 0; k < len; k++) { seed = seed * 1664525u + 1013904223u; pkt[k] = (uint8_t)(seed >> 24); }
-		if (len >= 5 && (i & 3)) { memcpy(pkt, "3DSM", 4); pkt[4] = (uint8_t)((seed >> 10) % 10); }
+		if (len >= 5 && (i & 3)) { memcpy(pkt, "3DSM", 4); pkt[4] = (uint8_t)((seed >> 10) % 13); }
 		if (len >= 23 && pkt[4] == 3 && (i & 4)) pkt[22] = (uint8_t)(pkt[22] % 14);
 		if (len >= 8 && pkt[4] == 4 && (i & 4)) pkt[7] = (uint8_t)(pkt[7] % 4);
 		if (len >= 4 && (i & 7) == 5) memcpy(pkt, "3DSH", 4);
@@ -1752,7 +2189,7 @@ static void fuzz(void)
 			// hellos of every length, with and without an assets id
 			uint32_t id = 123;
 			uint16_t pcode = 5;
-			int h = ui_parse_hello(pkt, len, &id, &pcode);
+			int h = ui_parse_hello(pkt, len, &id, &pcode, &helloVer);
 			CHECK(pcode == UI_PAIR_NONE || (h == 2 && len >= 11 && ui_pair_valid(pcode) && pcode == (pkt[9] | (pkt[10] << 8))));
 			CHECK(h >= 0 && h <= 2 && (h == 2 || id == 0) && (h != 0) == (len >= 4 && memcmp(pkt, "3DSH", 4) == 0));
 			if (h == 2) {
@@ -1763,7 +2200,7 @@ static void fuzz(void)
 		}
 		cache_tick(&fz, &ui, (uint32_t)i);
 		int t = ui_packet(&ui, pkt, len);
-		if (t) { accepted++; CHECK(t >= 1 && t <= 9 && len >= minLen[t]); }
+		if (t) { accepted++; CHECK(t >= 1 && t <= 12 && len >= minLen[t]); }
 		if ((i % 5000) == 0) {
 			UiRequest rq[UI_MAX_REQ];
 			UiAction a;
@@ -1774,7 +2211,7 @@ static void fuzz(void)
 		}
 	}
 	// truncated versions of every valid type
-	for (int t = 1; t <= 9; t++) {
+	for (int t = 1; t <= 12; t++) {
 		memset(pkt, 0, sizeof(pkt));
 		memcpy(pkt, "3DSM", 4);
 		pkt[4] = (uint8_t)t;
@@ -2010,7 +2447,7 @@ int main(int argc, char **argv)
 	a = tap_slot(39);
 	CHECK(a.type == UI_ACT_NONE && ui.selSlot == -1);
 	int bx, by, bw, bh;
-	ui_button_rect(UI_BTN_DROP, &bx, &by, &bw, &bh);
+	ui_button_rect(&ui, UI_BTN_DROP, &bx, &by, &bw, &bh);
 	a = tap(bx + 5, by + 5);                           // Drop with nothing picked: one item from the hand (hotbar slot 2)
 	CHECK(a.type == UI_ACT_DROP && a.a == 2 && a.b == 1 && ui.selSlot == -1);
 	finish_soft_tap();
@@ -2023,7 +2460,7 @@ int main(int argc, char **argv)
 	CHECK(a.type == UI_ACT_SELECT && a.a == 8 && ui.selSlot == -1);
 
 	// momentary soft buttons
-	ui_button_rect(UI_BTN_PICK, &bx, &by, &bw, &bh);
+	ui_button_rect(&ui, UI_BTN_PICK, &bx, &by, &bw, &bh);
 	ui_touch(&ui, 1, bx + 10, by + 10, &a);
 	CHECK(ui.soft == UI_SOFT_PICK && a.type == UI_ACT_NONE);
 	shot("04d_perspective_held");
@@ -2031,7 +2468,7 @@ int main(int argc, char **argv)
 	ui_touch(&ui, 1, bx + 10, by - 60, &a);            // slid off
 	CHECK(ui.soft == 0);
 	ui_touch(&ui, 0, 0, 0, &a);
-	ui_button_rect(UI_BTN_SWAP, &bx, &by, &bw, &bh);
+	ui_button_rect(&ui, UI_BTN_SWAP, &bx, &by, &bw, &bh);
 	ui_touch(&ui, 1, bx + 10, by + 10, &a);
 	CHECK(ui.soft == UI_SOFT_SWAP);
 	ui_touch(&ui, 0, 0, 0, &a);
@@ -2039,12 +2476,12 @@ int main(int argc, char **argv)
 	finish_soft_tap();
 
 	// battery saver: soft bit2, no requests, the wake tap is swallowed
-	ui_button_rect(UI_BTN_SAVER, &bx, &by, &bw, &bh);
+	ui_button_rect(&ui, UI_BTN_SAVER, &bx, &by, &bw, &bh);
 	{
 		// pressing the button changes only the button area -> small dirty rect
 		static uint8_t before[UI_BOT_W * UI_BOT_H * 3];
 		int x0, y0, x1, y1, px, py, pw, ph;
-		ui_button_rect(UI_BTN_PICK, &px, &py, &pw, &ph);
+		ui_button_rect(&ui, UI_BTN_PICK, &px, &py, &pw, &ph);
 		ui_draw_bottom(&ui, before);
 		ui_touch(&ui, 1, px + 10, py + 10, &a);
 		ui_draw_bottom(&ui, bot);
@@ -2080,6 +2517,7 @@ int main(int argc, char **argv)
 	ui_draw_top(&ui, top); write_bmp("08_after_epoch_change_top", top, UI_TOP_W, UI_TOP_H);
 
 	test_drag();
+	test_proto4();
 
 	// PC gone -> waiting, per-connection state cleared, assets kept
 	ui_set_mode(&ui, UI_MODE_WAITING);

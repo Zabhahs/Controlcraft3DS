@@ -13,16 +13,19 @@ import net.minecraft.client.player.LocalPlayer;
 
 /** Runs once per client tick: keeps Controlify in step with the link and streams game state to the 3DS. */
 public final class GameFeed {
-	private static final int TYPE_FONT = 1, TYPE_PALETTE = 2, TYPE_STATE = 3, TYPE_ICON = 6, TYPE_SKIN = 8, TYPE_LOGO = 9;
+	private static final int TYPE_FONT = 1, TYPE_PALETTE = 2, TYPE_STATE = 3, TYPE_ICON = 6, TYPE_SKIN = 8, TYPE_LOGO = 9, TYPE_SETTINGS = 10;
 	private static final int REQUEST_FONT = 1, REQUEST_PALETTE = 2, REQUEST_ICON = 6, REQUEST_SKIN = 8, REQUEST_LOGO = 9;
 	private static final int MAX_PLAYERS = 12;
-	private static final int ACTION_CHAT = 6;
+	private static final int ACTION_CHAT = 6, ACTION_CONTAINER = 7, ACTION_WAYPOINT = 8;
 
 	private final Link link;
 	private final ControlifyBridge bridge;
 	private final MapFeed map;
 	private final InventoryFeed inventory;
 	private final MenuFeed menu;
+	private final ContainerFeed containers;
+	private final XaeroWaypoints waypoints;
+	private final StatusLight light = new StatusLight();
 	private final Icons icons = new Icons();
 	private final Assets assets = new Assets();
 
@@ -34,6 +37,8 @@ public final class GameFeed {
 	private long tick;
 	private int failures;
 	private byte[] lastState = new byte[0];
+	private int sentSettings = -1;
+	private long settingsTick;
 
 	public GameFeed(Link link) {
 		this.link = link;
@@ -41,6 +46,8 @@ public final class GameFeed {
 		this.map = new MapFeed(link);
 		this.inventory = new InventoryFeed(link);
 		this.menu = new MenuFeed(link);
+		this.containers = new ContainerFeed(link);
+		this.waypoints = new XaeroWaypoints(link);
 	}
 
 	public void tick(Minecraft mc) {
@@ -65,7 +72,10 @@ public final class GameFeed {
 		boolean connected = link.connected();
 		bridge.sync(connected);
 		if (!connected) {
-			if (wasConnected) menu.clear();
+			if (wasConnected) {
+				menu.clear();
+				containers.clear();
+			}
 			wasConnected = false;
 			lastLevel = null; // do not keep a world alive just because a 3DS once saw it
 			return;
@@ -83,13 +93,19 @@ public final class GameFeed {
 			map.reset();
 			inventory.reset();
 			menu.reset();
+			containers.reset();
+			waypoints.reset();
+			sentSettings = -1;
 			icons.clear();
 		}
 
 		// Battery saver: the 3DS has its screens off, so send it nothing but hellos.
 		boolean saver = (link.input().soft() & PadInput.SOFT_BATTERY_SAVER) != 0;
 		if (saver) {
-			if (!wasSaving) menu.clear();
+			if (!wasSaving) {
+				menu.clear();
+				containers.clear();
+			}
 			wasSaving = true;
 			link.requests.clear();
 			link.actions.clear();
@@ -103,6 +119,7 @@ public final class GameFeed {
 		if (wasTyping) {
 			wasTyping = false;
 			menu.reset();
+			containers.reset();
 		}
 
 		if (wasSaving) {
@@ -110,6 +127,8 @@ public final class GameFeed {
 			map.reset();
 			inventory.reset();
 			menu.reset();
+			containers.reset();
+			waypoints.reset();
 		}
 
 		// While packs are loading, an answer could mix old and new assets under one assets id: let the 3DS ask again.
@@ -119,15 +138,29 @@ public final class GameFeed {
 		Link.Action action;
 		while ((action = link.actions.poll()) != null) {
 			if (action.action() == ACTION_CHAT) chat(player, action.text());
-			else if (action.action() >= 4) menu.apply(mc, action);
+			else if (action.action() == ACTION_CONTAINER) {
+				if (player != null) containers.apply(mc, player, action);
+			} else if (action.action() == ACTION_WAYPOINT) {
+				if (player != null && Settings.get().waypoints) waypoints.create(player, action);
+			} else if (action.action() >= 4) menu.apply(mc, action);
 			else if (player != null) inventory.apply(mc, player, action);
 		}
 
-		if (tick % 2 == 0) sendState(player, level);
-		menu.tick(mc, tick);
+		int protocol = link.protocol();
+		light.tick(player);
+		if (protocol >= 4) sendSettings();
+		if (tick % 2 == 0) sendState(player, level, protocol);
+		menu.tick(mc, tick, protocol);
+		if (protocol >= 4) containers.tick(mc, tick);
+		// Both 3DS screens dark (idle or set to Off): no map, inventory or waypoints until one lights up.
+		// The feeds mirror what the 3DS holds, so they carry on from where they stopped.
+		boolean dark = (link.input().soft() & PadInput.SOFT_DARK) != 0;
+		if (protocol >= 4 && !dark && player != null && Settings.get().waypoints) waypoints.tick(player, tick);
 		if (player != null && level != null) {
-			map.tick(level, player, epoch, tick);
-			inventory.tick(player, tick);
+			if (!dark) {
+				map.tick(level, player, epoch, tick);
+				inventory.tick(player, tick);
+			}
 			inventory.dropTick(mc, player, (link.input().soft() & PadInput.SOFT_DROP) != 0, bridge.dropHeld());
 		}
 	}
@@ -190,12 +223,23 @@ public final class GameFeed {
 		}
 	}
 
-	private void sendState(LocalPlayer player, ClientLevel level) {
-		ByteBuffer out = ByteBuffer.allocate(18 + MAX_PLAYERS * 24).order(ByteOrder.LITTLE_ENDIAN);
+	/** Screen layout, battery saver and quick commands: on connect, when changed in the mod menu, and every 5 s. */
+	private void sendSettings() {
+		int generation = Settings.generation();
+		if (generation == sentSettings && tick - settingsTick < 100) return;
+		sentSettings = generation;
+		settingsTick = tick;
+		byte[] payload = Settings.get().encode();
+		link.send(TYPE_SETTINGS, payload, payload.length);
+	}
+
+	private void sendState(LocalPlayer player, ClientLevel level, int protocol) {
+		ByteBuffer out = ByteBuffer.allocate(18 + MAX_PLAYERS * 24 + 5 + StatusLight.MAX_EFFECTS * 3).order(ByteOrder.LITTLE_ENDIAN);
 		if (player == null || level == null) {
 			out.put((byte) 0).putShort((short) epoch);
 			out.putInt(0).putInt(0).putShort((short) 0);
 			out.put((byte) 0).put((byte) 0).put((byte) 0).put((byte) 0).put((byte) 0);
+			if (protocol >= 4) light.write(out, null);
 			sendStateIfNew(out);
 			return;
 		}
@@ -223,6 +267,7 @@ public final class GameFeed {
 			out.putInt(fixed(other.getX())).putInt(fixed(other.getZ()));
 			out.put(ascii(other.getScoreboardName(), 16));
 		}
+		if (protocol >= 4) light.write(out, player);
 		sendStateIfNew(out);
 	}
 

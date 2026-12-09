@@ -4,5 +4,5 @@
 set -e
 cd "$(dirname "$0")/.."
 mkdir -p tools/out
-gcc -O1 -g -Wall -Wextra -o tools/out/render_test.exe tools/render_test.c source/ui.c source/cache.c -lm
+gcc -O1 -g -Wall -Wextra -o tools/out/render_test.exe tools/render_test.c source/ui.c source/cache.c source/led.c -lm
 ./tools/out/render_test.exe tools/out/font.bin tools/out
