@@ -108,12 +108,24 @@ static bool inKeyboard = false;                // the software keyboard applet i
 static u64 lastHello = 0, lastSend = 0, connectedAt = 0;
 static u64 lastActivity = 0;                   // last key / stick / touch / input change
 
+// Switches both backlights. The gsp::Lcd session is opened for this one call
+// and closed again: the service has very few session slots and the HOME Menu
+// needs one when it takes over. Holding ours open for the whole run left the
+// HOME Menu blocked waiting for a slot while we were suspended waiting for
+// the HOME Menu - a deadlock only a forced power-off got out of.
+static void lcdPower(bool on)
+{
+	if (!lcdAvailable || R_FAILED(gspLcdInit())) return;
+	if (on) GSPLCD_PowerOnBacklight(GSPLCD_SCREEN_BOTH);
+	else    GSPLCD_PowerOffBacklight(GSPLCD_SCREEN_BOTH);
+	gspLcdExit();
+}
+
 static void setBacklight(bool on)
 {
 	if (!lcdAvailable) return;
 	if (backlightOn == on && !backlightResync) return;
-	if (on) GSPLCD_PowerOnBacklight(GSPLCD_SCREEN_BOTH);
-	else    GSPLCD_PowerOffBacklight(GSPLCD_SCREEN_BOTH);
+	lcdPower(on);
 	backlightOn = on;
 	backlightResync = false;
 }
@@ -168,7 +180,9 @@ static void aptCallback(APT_HookType hook, void *param)
 		sendNeutral(0);
 	}
 	if (hook == APTHOOK_ONSUSPEND || hook == APTHOOK_ONEXIT || hook == APTHOOK_ONWAKEUP) {
-		if (lcdAvailable) GSPLCD_PowerOnBacklight(GSPLCD_SCREEN_BOTH);
+		// Only touch gsp::Lcd if we actually switched the backlights off, and
+		// never keep the session (see lcdPower).
+		if (!backlightOn || backlightResync) lcdPower(true);
 		backlightOn = true;
 	}
 	if (hook == APTHOOK_ONRESTORE || hook == APTHOOK_ONWAKEUP) {
@@ -609,7 +623,9 @@ int main(void)
 		return 0;
 	}
 
+	// Probe only: the session must not stay open (see lcdPower).
 	lcdAvailable = R_SUCCEEDED(gspLcdInit());
+	if (lcdAvailable) gspLcdExit();
 	aptHookCookie aptCookie;
 	aptHook(&aptCookie, aptCallback, NULL);
 
@@ -813,7 +829,6 @@ int main(void)
 	backlightResync = true;
 	setBacklight(true);
 	gfxSet3D(false);
-	if (lcdAvailable) gspLcdExit();
 	if (sock >= 0) close(sock);
 	socExit();
 	free(socBuf);
