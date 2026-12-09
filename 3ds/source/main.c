@@ -146,6 +146,18 @@ static bool lcdPower(bool on)
 	return true;
 }
 
+// Backlights on, for the moments where nobody retries later (about to be
+// suspended, exiting): a few quick attempts, 40 ms at worst, instead of one.
+// The HOME Menu must not come up on unlit screens.
+static bool lcdPowerOnNow(void)
+{
+	for (int i = 0; i < 5; i++) {
+		if (lcdPower(true)) return true;
+		if (i < 4) svcSleepThread(10000000LL);
+	}
+	return false;
+}
+
 static void setBacklight(bool on)
 {
 	if (!lcdAvailable) return;
@@ -200,16 +212,16 @@ static void aptCallback(APT_HookType hook, void *param)
 	(void)param;
 	if (hook == APTHOOK_ONSUSPEND || hook == APTHOOK_ONSLEEP || hook == APTHOOK_ONEXIT) {
 		// Nothing slow in here: the system is waiting for us to let go (HOME
-		// Menu, sleep, close). No pauses and no SD card writes; unsaved cache
-		// data is written by the main loop's regular write-back instead.
+		// Menu, sleep, close). No SD card writes; unsaved cache data is
+		// written by the main loop's regular write-back instead.
 		sendNeutral(0);
 	}
 	if (hook == APTHOOK_ONSUSPEND || hook == APTHOOK_ONEXIT || hook == APTHOOK_ONWAKEUP) {
 		// Only touch gsp::Lcd if we actually switched the backlights off, and
 		// never keep the session (see lcdPower).
-		// If it cannot be had right now, backlightOn stays false and the main
-		// loop switches them on once we are back.
-		if ((!backlightOn || backlightResync) && lcdPower(true)) backlightOn = true;
+		// If it still cannot be had after a few tries, backlightOn stays false
+		// and the main loop switches them on once we are back.
+		if ((!backlightOn || backlightResync) && lcdPowerOnNow()) backlightOn = true;
 	}
 	if (hook == APTHOOK_ONRESTORE || hook == APTHOOK_ONWAKEUP) {
 		backlightResync = true;
@@ -855,7 +867,7 @@ int main(void)
 	// Only if we left them off ourselves (ONEXIT normally did this already):
 	// when the app is closed from the HOME Menu the screens are lit and
 	// gsp::Lcd is none of our business.
-	if (!backlightOn) lcdPower(true);
+	if (!backlightOn) lcdPowerOnNow();
 	gfxSet3D(false);
 	if (sock >= 0) close(sock);
 	socExit();

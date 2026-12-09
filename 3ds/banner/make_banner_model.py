@@ -417,6 +417,10 @@ def write_glb(path, mesh, atlas_png, animate):
     def floats(rows):
         return b"".join(struct.pack("<%df" % len(r), *r) for r in rows)
 
+    def f32(v):
+        # the value as it is actually stored: glTF bounds must match the data
+        return struct.unpack("<f", struct.pack("<f", v))[0]
+
     count = len(mesh.pos)
     assert count < 32768, "pycgfx stores 16-bit attributes/indices as signed"
     v_pos = add_view(floats(mesh.pos), 34962)
@@ -427,8 +431,8 @@ def write_glb(path, mesh, atlas_png, animate):
 
     accessors = [
         {"bufferView": v_pos, "componentType": 5126, "count": count, "type": "VEC3",
-         "min": [min(p[i] for p in mesh.pos) for i in range(3)],
-         "max": [max(p[i] for p in mesh.pos) for i in range(3)]},
+         "min": [min(f32(p[i]) for p in mesh.pos) for i in range(3)],
+         "max": [max(f32(p[i]) for p in mesh.pos) for i in range(3)]},
         {"bufferView": v_nrm, "componentType": 5126, "count": count, "type": "VEC3"},
         {"bufferView": v_uv, "componentType": 5126, "count": count, "type": "VEC2"},
         {"bufferView": v_idx, "componentType": 5123, "count": len(mesh.idx),
@@ -470,6 +474,12 @@ def write_glb(path, mesh, atlas_png, animate):
     if animate:
         # EXPERIMENTAL: rigid sway of the single node about the Y axis.
         # No skin, no joints, no weights; just one rotation channel.
+        #
+        # NOT for the CIA (tools/make_cia.sh only ever packs banner.bnr).
+        # The model is built for the one static pose: the shading normals
+        # carry a baked brightness (pose_for_camera) and faces hidden in that
+        # pose are left out (box(skip=...)). Turned 14 degrees, brightness
+        # changes non-physically and the missing faces show as holes.
         times = [0.0, 1.5, 3.0, 4.5, 6.0]
         angles = [0.0, 14.0, 0.0, -14.0, 0.0]
         quats = [(0.0, math.sin(math.radians(a) / 2), 0.0, math.cos(math.radians(a) / 2))
@@ -508,7 +518,9 @@ def main():
     ap.add_argument("out", nargs="?", default="banner.glb")
     ap.add_argument("--atlas", help="also save the texture atlas as a PNG here")
     ap.add_argument("--animate", action="store_true",
-                    help="EXPERIMENTAL: add a rigid sway animation (untested on hardware)")
+                    help="EXPERIMENTAL: add a rigid sway animation (untested on hardware; "
+                         "shading and hidden faces are only right for the static "
+                         "pose, do not ship it in the CIA)")
     args = ap.parse_args()
 
     mesh = Mesh()
