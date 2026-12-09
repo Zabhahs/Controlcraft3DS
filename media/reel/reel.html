@@ -93,14 +93,22 @@ svg#link{position:absolute;inset:0;width:1080px;height:1920px;z-index:30;pointer
 #chips{position:absolute;left:0;right:0;top:380px;display:flex;justify-content:center;gap:18px;opacity:0}
 .chip{font:800 30px "Inter",sans-serif;padding:14px 24px;border-radius:16px;background:#1d2230;border:3px solid #2f3748;opacity:.35}
 .chip.lit{opacity:1}
-#outro{position:absolute;left:60px;right:60px;top:230px;text-align:center;opacity:0}
+#outro{position:absolute;left:60px;right:60px;top:620px;text-align:center;opacity:0}
 #outro .name{font:900 116px/1 "Inter Display",sans-serif;letter-spacing:-3px}
 #outro .name b{color:#7CFC8A}
 #outro .sub{margin-top:26px;font:700 36px/1.35 "Inter",sans-serif;color:#c9d1e0}
 #outro .url{margin-top:30px;display:inline-block;font:700 30px "JetBrains Mono",monospace;color:#7CFC8A;border:3px solid #2e6b3a;border-radius:16px;padding:14px 22px;background:rgba(20,40,24,.6)}
 #outro .bio{margin-top:28px;font:900 44px "Inter Display",sans-serif}
 #brand{position:absolute;left:0;right:0;top:56px;text-align:center;font:800 26px "JetBrains Mono",monospace;letter-spacing:4px;color:#8892a6;opacity:.9}
-#hurt{position:absolute;inset:0;z-index:40;pointer-events:none;opacity:0}
+#hurt{position:absolute;inset:0;z-index:34;pointer-events:none;opacity:0}
+#real{position:absolute;inset:0;z-index:35;opacity:0;overflow:hidden;background:#000}
+#real img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+#real .shade{position:absolute;left:0;right:0;top:0;height:560px;background:linear-gradient(rgba(0,0,0,.78),rgba(0,0,0,.45) 60%,transparent)}
+#real .shadeB{position:absolute;inset:0;background:rgba(8,10,14,.62);opacity:0}
+#badge{position:absolute;left:50%;top:372px;transform:translateX(-50%);font:800 24px "JetBrains Mono",monospace;letter-spacing:3px;
+  color:#fff;background:rgba(229,57,53,.92);padding:10px 18px;border-radius:12px;white-space:nowrap}
+#badge i{display:inline-block;width:12px;height:12px;border-radius:50%;background:#fff;margin-right:10px;vertical-align:1px}
+#cap,#brand{z-index:45}#outro{z-index:46}
 #flash{position:absolute;inset:0;background:#fff;opacity:0;z-index:50}
 </style></head>
 <body><div id="stage">
@@ -150,7 +158,7 @@ svg#link{position:absolute;inset:0;width:1080px;height:1920px;z-index:30;pointer
   <div class="url">github.com/Zabhahs/Controlcraft3DS</div>
   <div class="bio">Free &amp; open source · link in bio</div>
 </div>
-<div id="hurt"></div><div id="flash"></div>
+<div id="real"><img id="realImg"><div class="shadeB" id="realDim"></div><div class="shade"></div><div id="badge"><i></i>REAL HARDWARE</div></div><div id="hurt"></div><div id="flash"></div>
 </div>
 <script>
 const $=id=>document.getElementById(id);
@@ -184,7 +192,7 @@ const LEDS=[[27.95,'#ff8a1f','🔥 Fire'],[28.65,'#3f8cff','💧 Drowning'],[29.
 function botXY(x,y){return [144+x*SC,58+y*SC];}
 
 let lastCap=-1;
-function render(t){
+function renderAnim(t){
   // background drift
   $('grid').style.transform=`translate(${(t*12)%64}px,${(t*20)%64}px)`;
 
@@ -334,6 +342,64 @@ function render(t){
   o.style.opacity=ov;o.style.transform=`translateY(${(1-ov)*50}px)`;
   $('brand').style.opacity=.9*(1-seg(t,30.2,30.5));
 }
+
+// ---------------- master timeline (real footage + animation)
+// [T0,T1,kind,arg]: anim -> old animation time = arg + (T-T0)
+const TL=[
+ [0,4.5,'realA'],
+ [4.5,21.1,'anim',3.0],
+ [21.1,24.4,'photo'],
+ [24.4,35.0,'anim',19.6],
+ [35.0,38.4,'realB'],
+ [38.4,42.5,'outro'],
+];
+const RCAP={
+ realA:['Real hardware · New 3DS XL','I turned my <em>3DS</em> into a<br>Minecraft controller'],
+ photo:['On my actual 3DS','The real map of<br><em>my world</em>'],
+ realB:['Live link','Other mods\' menus too,<br><em>cursor in sync</em>'],
+};
+const pad=n=>String(n).padStart(4,'0');
+function showCap(k,h,T,a,b){const cap=$('cap');
+  if($('capK').textContent!==k)$('capK').textContent=k; if($('capT').innerHTML!==h)$('capT').innerHTML=h;
+  const i=out(seg(T,a,a+.35)),o=b?seg(T,b-.2,b):0; cap.style.opacity=i*(1-o); cap.style.transform=`translateY(${(1-i)*40-o*20}px)`;}
+function render(T){
+  const sg=TL.find(x=>T>=x[0]&&T<x[1])||TL[TL.length-1];
+  const [a,b,kind,arg]=sg; const lt=T-a;
+  const real=$('real'),img=$('realImg');
+  // keep animation state sensible underneath
+  renderAnim(kind==='anim'?arg+lt:(kind==='photo'?19.55:30.25));
+  lastCap=-1;
+  $('outro').style.opacity=0; $('badge').style.opacity=0; $('realDim').style.opacity=0;
+  img.style.filter='';img.style.transform='';
+  if(kind==='anim'){
+    // fade the previous real layer out over the first 0.3 s
+    real.style.opacity=1-seg(lt,0,.3);
+    if(lt<.3){/* keep the last real frame visible while it fades */}
+    else real.style.opacity=0;
+    $('brand').style.opacity=.9;
+    return;
+  }
+  real.style.opacity=kind==='realA'?1:seg(lt,0,.3);
+  $('brand').style.opacity=kind==='outro'?0:.9;
+  if(kind==='realA'||kind==='realB'){
+    const n=Math.min(kind==='realA'?135:102,1+Math.floor(lt*30));
+    const src=`real/${kind==='realA'?'a':'b'}/${pad(n)}.jpg`; if(!img.src.endsWith(src))img.src=src;
+    const c=RCAP[kind]; showCap(c[0],c[1],T,a+(kind==='realA'?.25:.1),b);
+    if(kind==='realA'){ $('badge').style.opacity=out(seg(lt,.6,.9))*(1-seg(lt,4.1,4.4)); $('capK').textContent=''; }
+  } else if(kind==='photo'){
+    if(!img.src.endsWith('real/photo.jpg'))img.src='real/photo.jpg';
+    const k=ease(seg(lt,0,b-a)); img.style.transformOrigin='50% 30%'; img.style.transform=`scale(${1.04+.14*k})`;
+    const c=RCAP.photo; showCap(c[0],c[1],T,a+.15,b);
+  } else { // outro over the real clip, slowed and blurred
+    const n=1+Math.floor((lt*15)%135);
+    const src=`real/a/${pad(n)}.jpg`; if(!img.src.endsWith(src))img.src=src;
+    img.style.filter='blur(14px) saturate(1.1)';img.style.transform='scale(1.08)';
+    $('realDim').style.opacity=1; $('cap').style.opacity=0;
+    const o=$('outro');const ov=out(seg(lt,.2,.9));
+    o.style.opacity=ov;o.style.transform=`translateY(${(1-ov)*50}px)`;
+    real.style.opacity=1;
+  }
+}
 window.render=render;
-window.ready=Promise.all([...new Set(['01_waiting','20_menu_title','21_menu_worlds','02_world','52_waypoints','54_chest','30_skin_world','32_skin_menu_title'].flatMap(n=>[n+'_top',n+'_bottom']).concat(['20c_menu_title_pressed_bottom','21b_menu_worlds_scrolled_bottom','60_drag_in_progress_bottom','60b_drag_over_slot_bottom','60c_drag_over_drop_bottom','54c_chest_pressed_bottom']))].map(n=>new Promise(r=>{const i=new Image();i.onload=r;i.onerror=()=>{console.log('missing '+n);r()};i.src=A+n+'.png';})));
+window.ready=Promise.all([...Array(135)].map((_,i)=>'../real/a/'+pad(i+1)).concat([...Array(102)].map((_,i)=>'../real/b/'+pad(i+1)),['../real/photo']).map(n=>new Promise(r=>{const i=new Image();i.onload=r;i.onerror=()=>{console.log('missing '+n);r()};i.src=A+n+(n.endsWith('photo')?'.jpg':'.jpg');}))).then(()=>Promise.all([...new Set(['01_waiting','20_menu_title','21_menu_worlds','02_world','52_waypoints','54_chest','30_skin_world','32_skin_menu_title'].flatMap(n=>[n+'_top',n+'_bottom']).concat(['20c_menu_title_pressed_bottom','21b_menu_worlds_scrolled_bottom','60_drag_in_progress_bottom','60b_drag_over_slot_bottom','60c_drag_over_drop_bottom','54c_chest_pressed_bottom']))].concat([]).map(n=>new Promise(r=>{const i=new Image();i.onload=r;i.onerror=()=>{console.log('missing '+n);r()};i.src=A+n+'.png';}))));
 </script></body></html>
