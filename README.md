@@ -83,7 +83,7 @@ These are the defaults. The face buttons sit where they do on a PlayStation 4 co
 | START | Pause |
 | SELECT | Nothing by default (free to bind) |
 | Touch "Perspective", "Swap hands" | Change perspective / swap hands (they stand in for stick clicks) |
-| Touch "Chat" | Opens the 3DS keyboard; OK sends the line as chat (start it with / for a command) |
+| Touch "Chat" | Opens the 3DS keyboard; OK sends the line as chat (start it with / for a command). With quick commands set, it opens a list: "Chat..." or one tap per command |
 | Drag an item to another slot | Moves it there (swaps if the slot is taken) |
 | Touch "Drop" | Drops one of the selected item; hold to keep dropping, faster the longer you hold |
 | Drag an item to "Drop" | Drops the whole stack |
@@ -94,8 +94,35 @@ These are the defaults. The face buttons sit where they do on a PlayStation 4 co
 | In menus: tap a world or server | Selects it; tap it again to join |
 | In menus: drag | Scrolls; on a slider, moves it |
 | In menus: tap a text box | Opens the 3DS keyboard |
+| Chest / furnace / other container: tap a stack | Moves it to the other side (like shift-click) |
+| Container: drag a stack to a slot | Moves it there (swaps if the slot is taken) |
+| Container: drag a stack off the panel | Throws the whole stack |
+| Chest: "Take all" / "Store all" / "Store same" | Empties the chest into your inventory / puts your main inventory (not the hotbar) in / puts in only items the chest already holds |
+| Map on the bottom screen: press and hold a spot | Makes a Xaero's Minimap waypoint there (name it on the keyboard) |
+| Any touch while the screens are dimmed or off | Wakes them (a touch on dark screens does nothing else) |
 
-Sneak is a toggle and sprint is held, whatever Controlify's own "toggle sneak / toggle sprint" switches say. To let those switches decide instead, add `toggles=controlify` to `config/threedspad.properties`.
+Sneak is a toggle and sprint is held, whatever Controlify's own "toggle sneak / toggle sprint" switches say. To let those switches decide instead, turn on "Use Controlify's toggle settings" in the mod's settings (Connection).
+
+## Settings
+
+Open them from Mod Menu (Mods > Controlcraft3DS > configure), or edit
+`.minecraft/config/threedspad.properties`. Changes reach the 3DS as soon as you save.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| Top screen | Map | Map, Inventory (look only) or Off (backlight off) while in a world |
+| Bottom screen | Inventory | Inventory (touch controls), Map (press and hold makes a waypoint) or Off (a touch lights it for 10 s) |
+| Left-handed layout | Off | The touch buttons and the inventory swap sides |
+| Coordinates | On | X / Y / Z and N / E / S / W on the map |
+| Waypoints | On | Xaero's Minimap waypoints on the map, and making them from the 3DS |
+| Dim after / Turn off after | 30 s / 60 s | Time without touching the touch screen (0 = never). A menu, chest or hit counts as use |
+| Notification light | Hurt + effects | Off; flash in the damage type's colour when hurt; or that plus the colours of your status effects |
+| Quick commands | none | Up to 8, each `Label \| text` or just `text`; a text starting with `/` is a command |
+| 3DS address | empty | Only for networks that block discovery (applies after a restart) |
+| Use Controlify's toggle settings | Off | See above |
+
+The Connection page also shows this PC's address, to type on the 3DS when it
+offers "Enter PC address" (after 20 s without finding a game).
 
 ## Things to know
 
