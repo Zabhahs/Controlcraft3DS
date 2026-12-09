@@ -39,7 +39,9 @@ Download the files from the [latest release](../../releases/latest).
 - Homebrew Launcher: copy `Controlcraft3DS.3dsx` to `sdmc:/3ds/Controlcraft3DS/` on the SD card.
 - HOME Menu icon with a 3D banner: install `Controlcraft3DS.cia` with FBI, or scan this code with FBI's "Remote Install > Scan QR Code":
 
-  ![QR code for the CIA](qr.png)
+  ![QR code for the latest CIA](qr-latest.png)
+
+  The code always installs the newest release (`https://github.com/Zabhahs/Controlcraft3DS/releases/latest/download/Controlcraft3DS.cia`). The app shows its version at the bottom of the "Waiting for Minecraft" screen, so you can tell which one is installed.
 
   The Homebrew Launcher build is the safer first choice: the HOME Menu banner has not been seen on a real console yet. If the HOME Menu ever misbehaves after installing, delete the title in FBI (Titles > Controlcraft > Delete).
 

@@ -2618,6 +2618,7 @@ void ui_draw_top_eye(const UiState *s, uint8_t *rgb, int eye, float strength)
 		if (s->oldModel) text_center(sf, s, cx, 184, "Note: C-stick and ZL/ZR need a New 3DS", RGB(0xFF, 0xFF, 0x55), 1, 1);
 		text_center(sf, s, cx, 198, "Hold L + R while connecting: battery saver", grey, 1, 1);
 		text_center(sf, s, cx, 212, "Hold START + SELECT to exit", grey, 1, 1);
+		text_center(sf, s, cx, 226, "v" UI_APP_VERSION, grey, 1, 1);
 		break;
 	case UI_MODE_CHOOSER:
 		draw_chooser_top(sf, s, eye, strength);

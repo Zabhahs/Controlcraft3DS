@@ -152,7 +152,7 @@ static void sendNeutral(s64 gapNs)
 	buildInput(pkt, &z);
 	for (int i = 0; i < 3; i++) {
 		sendto(sock, pkt, sizeof(pkt), 0, (const struct sockaddr *)&pc, sizeof(pc));
-		if (i < 2) svcSleepThread(gapNs);
+		if (i < 2 && gapNs > 0) svcSleepThread(gapNs);
 	}
 }
 
@@ -162,10 +162,10 @@ static void aptCallback(APT_HookType hook, void *param)
 {
 	(void)param;
 	if (hook == APTHOOK_ONSUSPEND || hook == APTHOOK_ONSLEEP || hook == APTHOOK_ONEXIT) {
-		sendNeutral(4000000LL);         // first: this is the time-critical part
-		// Whatever was received but not saved yet goes to the SD card before the
-		// app loses control (does nothing when there is nothing unsaved).
-		cache_flush(&cache, &ui);
+		// Nothing slow in here: the system is waiting for us to let go (HOME
+		// Menu, sleep, close). No pauses and no SD card writes; unsaved cache
+		// data is written by the main loop's regular write-back instead.
+		sendNeutral(0);
 	}
 	if (hook == APTHOOK_ONSUSPEND || hook == APTHOOK_ONEXIT || hook == APTHOOK_ONWAKEUP) {
 		if (lcdAvailable) GSPLCD_PowerOnBacklight(GSPLCD_SCREEN_BOTH);
