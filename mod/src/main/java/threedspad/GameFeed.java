@@ -13,9 +13,10 @@ import net.minecraft.client.player.LocalPlayer;
 
 /** Runs once per client tick: keeps Controlify in step with the link and streams game state to the 3DS. */
 public final class GameFeed {
-	private static final int TYPE_FONT = 1, TYPE_PALETTE = 2, TYPE_STATE = 3, TYPE_ICON = 6, TYPE_SKIN = 8;
-	private static final int REQUEST_FONT = 1, REQUEST_PALETTE = 2, REQUEST_ICON = 6, REQUEST_SKIN = 8;
+	private static final int TYPE_FONT = 1, TYPE_PALETTE = 2, TYPE_STATE = 3, TYPE_ICON = 6, TYPE_SKIN = 8, TYPE_LOGO = 9;
+	private static final int REQUEST_FONT = 1, REQUEST_PALETTE = 2, REQUEST_ICON = 6, REQUEST_SKIN = 8, REQUEST_LOGO = 9;
 	private static final int MAX_PLAYERS = 12;
+	private static final int ACTION_CHAT = 6;
 
 	private final Link link;
 	private final ControlifyBridge bridge;
@@ -117,7 +118,8 @@ public final class GameFeed {
 
 		Link.Action action;
 		while ((action = link.actions.poll()) != null) {
-			if (action.action() >= 4) menu.apply(mc, action);
+			if (action.action() == ACTION_CHAT) chat(player, action.text());
+			else if (action.action() >= 4) menu.apply(mc, action);
 			else if (player != null) inventory.apply(mc, player, action);
 		}
 
@@ -126,6 +128,20 @@ public final class GameFeed {
 		if (player != null && level != null) {
 			map.tick(level, player, epoch, tick);
 			inventory.tick(player, tick);
+		}
+	}
+
+	/** A line typed on the 3DS keyboard: sent as chat, or run as a command when it starts with a slash. */
+	private static void chat(LocalPlayer player, String text) {
+		if (player == null || text == null) return;
+		StringBuilder clean = new StringBuilder();
+		for (char c : text.toCharArray()) clean.append(c < 32 || c == 127 || c == 167 ? ' ' : c);
+		String line = clean.toString().strip();
+		if (line.isEmpty()) return;
+		if (line.startsWith("/")) {
+			if (line.length() > 1) player.connection.sendCommand(line.substring(1));
+		} else {
+			player.connection.sendChat(line.length() > 256 ? line.substring(0, 256) : line);
 		}
 	}
 
@@ -147,6 +163,13 @@ public final class GameFeed {
 					payload[0] = (byte) part;
 					System.arraycopy(assets.skin(), part * 1024, payload, 1, 1024);
 					link.send(TYPE_SKIN, payload, payload.length);
+				}
+				case REQUEST_LOGO -> {
+					int part = request.arg() % Logo.PARTS;
+					byte[] payload = new byte[1 + 1024];
+					payload[0] = (byte) part;
+					System.arraycopy(assets.logo(), part * 1024, payload, 1, 1024);
+					link.send(TYPE_LOGO, payload, payload.length);
 				}
 				case REQUEST_PALETTE -> {
 					byte[] palette = MapFeed.palette();

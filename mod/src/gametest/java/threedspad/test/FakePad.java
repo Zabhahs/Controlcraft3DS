@@ -18,8 +18,10 @@ final class FakePad implements AutoCloseable {
 	volatile byte[] inventory;
 	final Map<Long, byte[]> chunks = new ConcurrentHashMap<>();
 	final Map<Integer, byte[]> icons = new ConcurrentHashMap<>();
+	volatile int pairCode = -1;
 	volatile int helloCount, helloLength, assetsId, statePackets, chunkPackets, menuPackets;
 	final byte[][] skinParts = new byte[48][];
+	final byte[][] logoParts = new byte[32][];
 	volatile Menu menu;
 	private Menu pending;
 
@@ -29,6 +31,7 @@ final class FakePad implements AutoCloseable {
 	}
 
 	static final class Menu {
+		boolean titleScreen;
 		int rev, layout, guiWidth, guiHeight, canvasHeight;
 		boolean open;
 		String title;
@@ -53,6 +56,11 @@ final class FakePad implements AutoCloseable {
 		input = inputPacket(keys, circleX, circleY, cStickX, cStickY, soft);
 	}
 
+	/** What the 3DS sends to every game in its chooser. */
+	void identify() {
+		send(new byte[] {'3', 'D', 'S', 'I'});
+	}
+
 	void request(int kind, int arg) {
 		ByteBuffer b = ByteBuffer.allocate(7).order(ByteOrder.LITTLE_ENDIAN);
 		b.put(new byte[] {'3', 'D', 'S', 'R'}).put((byte) kind).putShort((short) arg);
@@ -69,6 +77,15 @@ final class FakePad implements AutoCloseable {
 		ByteBuffer b = ByteBuffer.allocate(10).order(ByteOrder.LITTLE_ENDIAN);
 		b.put(new byte[] {'3', 'D', 'S', 'A'}).put((byte) ++actionSeq).put((byte) 4).put((byte) index).put((byte) across);
 		b.putShort((short) (m == null ? 0 : m.layout));
+		for (int i = 0; i < 3; i++) send(b.array());
+	}
+
+	/** The "Chat" button: a line typed on the 3DS keyboard. */
+	void chat(String text) {
+		byte[] utf = text.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+		ByteBuffer b = ByteBuffer.allocate(10 + utf.length).order(ByteOrder.LITTLE_ENDIAN);
+		b.put(new byte[] {'3', 'D', 'S', 'A'}).put((byte) ++actionSeq).put((byte) 6).put((byte) 0).put((byte) utf.length);
+		b.putShort((short) 0).put(utf);
 		for (int i = 0; i < 3; i++) send(b.array());
 	}
 
@@ -105,6 +122,7 @@ final class FakePad implements AutoCloseable {
 				pc = packet.getSocketAddress();
 				helloLength = len;
 				if (len >= 9) assetsId = ByteBuffer.wrap(buf, 5, 4).order(ByteOrder.LITTLE_ENDIAN).getInt();
+				pairCode = len >= 11 ? (buf[9] & 0xFF) | (buf[10] & 0xFF) << 8 : -1;
 				helloCount++;
 			} else if (buf[3] == 'M' && len >= 5) {
 				byte[] payload = new byte[len - 5];
@@ -138,6 +156,9 @@ final class FakePad implements AutoCloseable {
 			case 5 -> inventory = p;
 			case 6 -> icons.put(in.getShort(0) & 0xFFFF, p);
 			case 7 -> recordMenu(in, p);
+			case 9 -> {
+				if (p.length == 1025 && p[0] >= 0 && p[0] < 32) logoParts[p[0]] = p;
+			}
 			case 8 -> {
 				if (p.length == 1025 && p[0] >= 0 && p[0] < 48) skinParts[p[0]] = p;
 			}
@@ -148,7 +169,8 @@ final class FakePad implements AutoCloseable {
 	private void recordMenu(ByteBuffer in, byte[] p) {
 		menuPackets++;
 		int rev = in.getShort() & 0xFFFF, layout = in.getShort() & 0xFFFF;
-		boolean open = (in.get() & 1) != 0;
+		int menuFlags = in.get();
+		boolean open = (menuFlags & 1) != 0;
 		int total = in.get() & 0xFF, first = in.get() & 0xFF, count = in.get() & 0xFF;
 		Menu m = pending;
 		if (m == null || m.rev != rev) {
@@ -159,6 +181,7 @@ final class FakePad implements AutoCloseable {
 		}
 		m.layout = layout;
 		m.open = open;
+		m.titleScreen = (menuFlags & 2) != 0;
 		m.guiWidth = in.getShort() & 0xFFFF;
 		m.guiHeight = in.getShort() & 0xFFFF;
 		m.canvasHeight = in.getShort() & 0xFFFF;

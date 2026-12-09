@@ -39,14 +39,18 @@ public final class Link {
 	private volatile long lastPacketMs;
 	private volatile PadInput input = PadInput.NEUTRAL;
 	private final java.util.concurrent.atomic.AtomicInteger tapped = new java.util.concurrent.atomic.AtomicInteger();
+	private final java.util.concurrent.atomic.AtomicInteger softTapped = new java.util.concurrent.atomic.AtomicInteger();
 	private final int[] recentSeqs = {-1, -1, -1, -1}; // the 3DS can have up to 4 actions in flight, copies interleaved
 	private int recentAt;
 	private long lastActionMs;
 	private List<InetAddress> broadcasts;
 	private long broadcastsAt;
 	private volatile int assetsId; // 0 until the game has loaded its resources: no hellos before that
+	private final int pairCode;
+	private volatile long identifyMs = Long.MIN_VALUE / 2;
 
-	public Link(String fixedIp) throws IOException {
+	public Link(String fixedIp, int pairCode) throws IOException {
+		this.pairCode = pairCode;
 		this.socket = new DatagramSocket();
 		this.socket.setBroadcast(true);
 		this.socket.setSoTimeout(250);
@@ -66,6 +70,16 @@ public final class Link {
 		return peer != null;
 	}
 
+	/** The three symbols that identify this game to a 3DS choosing between several. */
+	public int pairCode() {
+		return pairCode;
+	}
+
+	/** True while a 3DS is showing its list of games and wants each of them to show its symbols. */
+	public boolean identifyRequested() {
+		return now() - identifyMs < 2000;
+	}
+
 	/**
 	 * The latest report. If the 3DS has gone quiet (quit, lid closed, Wi-Fi dropped) its buttons and sticks read as
 	 * released long before the link itself times out, so nothing stays held; the soft bits and battery are kept.
@@ -82,10 +96,10 @@ public final class Link {
 	/** For the controller driver: like {@link #input}, plus any button that was pressed and released since the last call. */
 	public PadInput takeInput() {
 		PadInput latest = input();
-		int taps = tapped.getAndSet(0);
-		if (taps == 0 || peer == null) return latest;
+		int taps = tapped.getAndSet(0), softTaps = softTapped.getAndSet(0);
+		if ((taps | softTaps) == 0 || peer == null) return latest;
 		return new PadInput(latest.keys() | taps, latest.circleX(), latest.circleY(), latest.cStickX(), latest.cStickY(),
-				latest.soft(), latest.battery());
+				latest.soft() | softTaps, latest.battery());
 	}
 
 	/** Fingerprint of the resource packs in use, announced in every hello. */
@@ -95,7 +109,7 @@ public final class Link {
 		InetSocketAddress to = peer;
 		if (!changed || id == 0 || to == null) return;
 		// Tell a connected 3DS at once, before any font, skin or icon built from the new packs can reach it.
-		byte[] hello = {'3', 'D', 'S', 'H', 3, (byte) id, (byte) (id >> 8), (byte) (id >> 16), (byte) (id >>> 24)};
+		byte[] hello = hello(id);
 		try {
 			socket.send(new DatagramPacket(hello, hello.length, to.getAddress(), PORT));
 		} catch (IOException ignored) {
@@ -162,6 +176,9 @@ public final class Link {
 
 		ByteBuffer in = ByteBuffer.wrap(buf, 0, len).order(ByteOrder.LITTLE_ENDIAN);
 		switch (buf[3]) {
+			case 'I' -> {
+				if (from.getPort() == PORT) identifyMs = now();
+			}
 			case 'P' -> {
 				if (len < 20) return;
 				// A new 3DS must talk from the protocol's port and, if an address was configured, from that address.
@@ -169,12 +186,15 @@ public final class Link {
 				int soft = len >= 21 ? buf[20] & 0xFF : 0;
 				int keys = in.getInt(4);
 				tapped.accumulateAndGet(keys & ~input.keys(), (a, b) -> a | b);
+				// The touch-screen stick clicks ("Pick block", "Swap hands") are short taps too.
+				softTapped.accumulateAndGet(soft & ~input.soft() & (PadInput.SOFT_LEFT_STICK | PadInput.SOFT_RIGHT_STICK), (a, b) -> a | b);
 				input = new PadInput(keys, in.getShort(8), in.getShort(10), in.getShort(12), in.getShort(14), soft,
 						len >= 22 ? buf[21] & 0xFF : PadInput.BATTERY_UNKNOWN);
 				lastPacketMs = now();
 				if (current == null) {
 					java.util.Arrays.fill(recentSeqs, -1);
 					tapped.set(0);
+					softTapped.set(0);
 					requests.clear();
 					actions.clear();
 					peer = from;
@@ -191,12 +211,12 @@ public final class Link {
 				int seq = buf[4] & 0xFF;
 				int action = buf[5] & 0xFF, layout = 0;
 				String text = null;
-				if (action == 4 || action == 5) {
+				if (action >= 4 && action <= 6) {
 					if (len < 10) return;
 					layout = in.getShort(8) & 0xFFFF;
-					if (action == 5) {
+					if (action >= 5) {
 						int n = buf[7] & 0xFF;
-						if (n > 64 || len < 10 + n) return;
+						if (n > (action == 6 ? 120 : 64) || len < 10 + n) return;
 						text = new String(buf, 10, n, java.nio.charset.StandardCharsets.UTF_8);
 					}
 				}
@@ -213,10 +233,15 @@ public final class Link {
 		}
 	}
 
+	private byte[] hello(int assets) {
+		return new byte[] {'3', 'D', 'S', 'H', 3, (byte) assets, (byte) (assets >> 8), (byte) (assets >> 16),
+				(byte) (assets >>> 24), (byte) pairCode, (byte) (pairCode >> 8)};
+	}
+
 	private void sendHello() {
 		int assets = assetsId;
 		if (assets == 0) return;
-		byte[] hello = {'3', 'D', 'S', 'H', 3, (byte) assets, (byte) (assets >> 8), (byte) (assets >> 16), (byte) (assets >>> 24)};
+		byte[] hello = hello(assets);
 		InetSocketAddress current = peer;
 		List<InetAddress> targets = new ArrayList<>();
 		if (current != null) {

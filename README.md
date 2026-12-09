@@ -8,7 +8,7 @@ real controller. No drivers, nothing installed system-wide on the PC.
 - **Controller:** circle pad, C-stick, every button, with Nintendo button prompts in game.
 - **Top screen:** live map of the chunks around you, with you and other players on it (an edge arrow and distance when they are off the map). Push the 3D slider up and the terrain gets real depth.
 - **Bottom screen:** your inventory. Tap to move, select and drop items.
-- **Menus:** whenever a Minecraft menu is open (title screen, world and server lists, options, pause menu, menus from other mods) it appears on the 3DS as touch buttons, with an overview on the top screen that floats in 3D. Text boxes (server address, world name) open the 3DS keyboard.
+- **Menus:** whenever a Minecraft menu is open (title screen, world and server lists, options, pause menu, menus from other mods) it appears on the 3DS as touch buttons, with an overview on the top screen that floats in 3D. The title screen shows your resource pack's Minecraft logo and the splash text in 3D instead. Text boxes (server address, world name) open the 3DS keyboard.
 - **Matches your resource pack:** font, buttons, slots, tooltips, hearts and item icons come from the packs you have loaded, and are kept on the SD card so each pack is only transferred once.
 - **Battery saver:** one tap turns both screens off and leaves a pure controller.
 
@@ -32,7 +32,7 @@ Download the files from the [latest release](../../releases/latest).
 **PC**
 
 1. Install Fabric Loader, Fabric API and Controlify for Minecraft 26.3 if you have not already.
-2. Put `controlcraft3ds-1.0.0.jar` in your `.minecraft/mods` folder.
+2. Put `controlcraft3ds-1.1.0.jar` in your `.minecraft/mods` folder.
 
 **3DS** (either way)
 
@@ -52,23 +52,30 @@ Download the files from the [latest release](../../releases/latest).
 
 If they do not find each other (some routers block broadcasts between devices),
 type the address shown on the 3DS into `.minecraft/config/threedspad.properties`
-as `ip=192.168.x.x` and restart the game. The first time, Windows may ask
+as `ip=192.168.x.x` and restart the game. (The `pair` line in that file is the
+game's pairing shapes; delete it to get new ones.) The first time, Windows may ask
 whether Java may use the network: allow it for private networks.
 
 ## Controls
 
-These are the defaults. Change them in Controlify's settings like any controller.
+These are the defaults, laid out like Minecraft: New Nintendo 3DS Edition. Change them in Controlify's settings like any controller.
 
 | 3DS | Minecraft |
 | --- | --- |
 | Circle pad / C-stick | Move / look |
-| A / B | Jump (confirm in menus) / sneak (back in menus) |
-| X / Y | Inventory / sprint |
-| R / L | Attack-mine / use-place |
+| A | Jump (confirm in menus) |
+| B | Drop item (back in menus) |
+| X | Inventory |
+| Y | Sprint (the 3DS edition's "Crafting" button; Java crafts from the inventory) |
+| R / L | Attack-destroy / use item-place block |
 | ZR / ZL | Next / previous hotbar slot |
-| D-pad up / down / right | Chat / drop / radial menu |
-| START / SELECT | Pause / change perspective |
-| Touch "Pick block", "Swap hands" | Pick block / swap hands (they stand in for stick clicks) |
+| D-pad up / down | Chat / sneak |
+| D-pad left / right | Pick block / radial menu |
+| START | Pause |
+| Touch "Perspective", "Swap hands" | Change perspective / swap hands (they stand in for stick clicks) |
+| Touch "Chat" | Opens the 3DS keyboard; OK sends the line as chat (start it with / for a command) |
+| Drag an item to another slot | Moves it there (swaps if the slot is taken) |
+| Drag an item to "Drop" | Drops the stack |
 | Touch a slot, then another | Swap those two slots |
 | Touch the same hotbar slot twice | Hold that slot |
 | Touch a slot, then "Drop" | Drop the stack |
@@ -86,7 +93,7 @@ These are the defaults. Change them in Controlify's settings like any controller
 - In the Nether the map shows the cave floor around your height rather than the bedrock roof.
 - Item icons are built from texture files. Full blocks are drawn as cubes; a few
   specially rendered items (banners, heads, shields, beds...) get a plain stand-in.
-- If two PCs on the network run the mod, the 3DS stays with the first one that answers until that game closes.
+- **More than one game on the network:** every game has its own three coloured shapes (red, green, blue or yellow circles, squares and triangles). If the 3DS finds several games it lists their shapes, and each of those games shows its own on screen: tap the row that matches. The 3DS remembers your choice and goes straight to that game next time; hold L + R while it is searching to choose again. A second 3DS only sees games that do not have a 3DS yet. With a single game nothing is asked.
 - Inventory taps are ignored while another container (chest, crafting table) is open.
 - Very long lists (more than about 90 entries, such as every key binding) are cut off on the 3DS; use the controller to reach the rest.
 - The 3DS keeps up to 8 resource-pack sets in `sdmc:/3ds/controlcraft3ds/packs/` and replaces the least recently used one by itself.
@@ -107,7 +114,7 @@ Controlify, which is not redistributed here: download
     cd mod
     gradlew build
 
-The built mod is `mod/build/libs/controlcraft3ds-1.0.0.jar`. `gradlew runClientGameTest` launches the game with a simulated 3DS and checks
+The built mod is `mod/build/libs/controlcraft3ds-1.1.0.jar`. `gradlew runClientGameTest` launches the game with a simulated 3DS and checks
 the whole PC side: link, Controlify controller, glyphs, bindings, map,
 inventory, icons, touch actions, menus, text entry, joining a world and the skin.
 

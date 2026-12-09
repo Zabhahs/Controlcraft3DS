@@ -6,8 +6,9 @@
 // lives in ui.c, which has no libctru dependency so it can be render-tested
 // on a PC (tools/render_test.c).
 //
-// The 3DS listens on UDP port 8889. The PC says "3DSH" once a second; the 3DS
-// answers whoever said hello last. Nothing has to be configured on the 3DS.
+// The 3DS listens on UDP port 8889. Every PC running the mod says "3DSH" once
+// a second. One PC: the 3DS connects to it. Several: it connects to the one
+// whose pair code it remembers, or asks (three symbols per PC, see ui.c).
 //
 // Built to sip power:
 //   - the CPU stays at the stock 268 MHz (no New 3DS speedup is requested)
@@ -41,6 +42,7 @@
 #define HEARTBEAT_MS     150        // resend interval while something is held / just changed
 #define HEARTBEAT_IDLE_MS 250       // ... and when idle; the PC calls input stale after 600 ms,
                                     // so one lost packet (500 ms gap) is still fine
+#define SOFT_TAP_MS      60         // ... while a Perspective / Swap hands tap is being reported
 #define ACTIVE_HOLD_MS   1000       // "just changed" lasts this long
 #define STICK_IDLE       20         // a stick within this of the centre counts as released
 #define WAIT_DARK_MS     60000      // waiting screen: backlights off after this long untouched
@@ -58,13 +60,15 @@
 #define BLIT_TILE        16         // columns per blit pass (16 x 240 px x 3 B = 11.5 KB, fits L1)
 #define STEREO_STEPS     12         // 3D slider is quantised to this many strength steps
 #define CACHE_DIR        "sdmc:/3ds/controlcraft3ds/packs"
+#define PAIR_FILE        "sdmc:/3ds/controlcraft3ds/pair.bin"
+#define IDENT_MS         500        // chooser: ask the PCs to show their symbols this often
 
 typedef struct {
 	u32 keys;
 	s16 cpadX, cpadY;
 	s16 cstickX, cstickY;
 	u16 touchX, touchY;
-	u8  soft;    // bit0 pick block, bit1 swap hands, bit2 battery saver
+	u8  soft;    // bit0 perspective, bit1 swap hands, bit2 battery saver
 	u8  battery; // bits 0-2 level 0-5, bit 7 charging, 0xFF unknown
 } InputState;
 
@@ -99,6 +103,7 @@ static struct sockaddr_in pc;                  // who we talk to (valid while co
 static bool connected = false;
 static u8 battery = 0xFF;
 static volatile bool netReset = false;         // woke from sleep: reopen the socket
+static u32 suppressKeys = 0;                   // held when a PC was picked: not reported until released
 static bool inKeyboard = false;                // the software keyboard applet is open
 static u64 lastHello = 0, lastSend = 0, connectedAt = 0;
 static u64 lastActivity = 0;                   // last key / stick / touch / input change
@@ -365,7 +370,7 @@ static int utf8Fit(const char *t, int maxBytes)
 // AND the text was changed: the prefilled text can be a lossy copy of the real
 // value (cut to fit, unknown characters replaced), and sending it back
 // untouched would overwrite the real one.
-static bool runKeyboard(const InputState *in, const char *initial, const char *hint, char *out, size_t outSize)
+static bool runKeyboard(const InputState *in, const char *initial, const char *hint, int maxBytes, char *out, size_t outSize)
 {
 	InputState held = *in;
 	u8 pkt[INPUT_LEN];
@@ -388,13 +393,14 @@ static bool runKeyboard(const InputState *in, const char *initial, const char *h
 	}
 	stereoQ = 0;
 
-	char init[UI_KB_MAX_TEXT + 1];
-	int n = utf8Fit(initial, UI_KB_MAX_TEXT);
+	char init[UI_CHAT_MAX_TEXT + 1];
+	if (maxBytes > UI_CHAT_MAX_TEXT) maxBytes = UI_CHAT_MAX_TEXT;
+	int n = utf8Fit(initial, maxBytes);
 	memcpy(init, initial, (size_t)n);
 	init[n] = 0;
 
 	SwkbdState kb;
-	swkbdInit(&kb, SWKBD_TYPE_NORMAL, 2, UI_KB_MAX_TEXT);
+	swkbdInit(&kb, SWKBD_TYPE_NORMAL, 2, maxBytes);   // (counts characters; the bytes are cut to fit afterwards)
 	swkbdSetInitialText(&kb, init);
 	if (hint && hint[0]) swkbdSetHintText(&kb, hint);
 	out[0] = 0;
@@ -441,10 +447,41 @@ static void disconnect(u64 now)
 	lastActivity = now;                 // the waiting screen stays lit for a while
 }
 
-// Receive: hellos from anyone while waiting, afterwards only from the PC we
-// are connected to (another PC on the network cannot steal the 3DS; if ours
-// goes away the lock ends with the hello timeout). Data only from the PC.
-static void receivePackets(u64 now, u32 keys)
+// Starts talking to the PC `c` (found by discovery or picked in the chooser).
+static void connectTo(const UiCand *c, u64 now, u32 keys, bool fromChooser)
+{
+	int mode = c->legacy ? UI_MODE_LEGACY : UI_MODE_CONNECTED;
+	memset(&pc, 0, sizeof(pc));
+	pc.sin_family = AF_INET;
+	pc.sin_addr.s_addr = c->ip;
+	pc.sin_port = c->port;
+	connected = true;
+	connectedAt = now;
+	lastHello = now;
+	lastSend = 0;
+	lastActivity = now;
+	clearActions();
+	ui_set_mode(&ui, mode);
+	// drop font/skin/icons of another pack, load what the SD card has for this one
+	if (mode == UI_MODE_CONNECTED) cache_switch(&cache, &ui, c->assets, (u32)now);
+	if (fromChooser) {
+		// The A press (or tap) that picked the PC is not meant for the game.
+		suppressKeys = keys;
+		// Only a tap in the chooser is remembered (written only when it changes).
+		if (c->code != UI_PAIR_NONE && c->code != ui.pairCode) {
+			pair_save(PAIR_FILE, c->code);
+			ui_set_pair(&ui, c->code);
+		}
+	} else if (mode == UI_MODE_CONNECTED && (keys & KEY_L) && (keys & KEY_R)) {
+		ui_set_saver(&ui, 1);           // L + R held while connecting: start in battery saver
+	}
+}
+
+// Receive. Not connected: every hello goes to the discovery table (ui.c decides
+// whom to connect to). Connected: hellos and data only from our PC (another PC
+// on the network cannot steal the 3DS; if ours goes away the lock ends with
+// the hello timeout).
+static void receivePackets(u64 now)
 {
 	static u8 rx[UI_MAX_PACKET + 100];
 	if (sock < 0) return;
@@ -456,28 +493,26 @@ static void receivePackets(u64 now, u32 keys)
 		if (n <= 0) break;
 		bool fromPc = connected && from.sin_addr.s_addr == pc.sin_addr.s_addr;
 		u32 assets = 0;
-		int hello = ui_parse_hello(rx, n, &assets);
-		if (hello) {
-			if (connected && !fromPc) continue;
-			// 4 bytes = legacy keyboard/mouse script, 5+ = the mod; 9 bytes carry
-			// the assets id (resource pack fingerprint), shorter ones mean id 0
+		u16 code = UI_PAIR_NONE;
+		int hello = ui_parse_hello(rx, n, &assets, &code);
+		if (hello && !connected) {
+			// 4 bytes = legacy keyboard/mouse script, 5+ = the mod; 9+ bytes carry
+			// the assets id, 11+ the pair code
+			ui_disc_hello(&ui, from.sin_addr.s_addr, from.sin_port, hello == 1, assets, code, (u32)now);
+		} else if (hello) {
+			if (!fromPc) continue;
 			int mode = hello == 2 ? UI_MODE_CONNECTED : UI_MODE_LEGACY;
-			bool first = !connected;
 			pc = from;
 			lastHello = now;
-			if (!connected || ui.mode != mode) {
-				connected = true;
+			if (ui.mode != mode) {          // the PC switched between script and mod
 				connectedAt = now;
 				lastSend = 0;
 				lastActivity = now;
 				clearActions();
 				ui_set_mode(&ui, mode);
 			}
-			// new id: drop font/skin/icons, load what the SD card has (no-op if unchanged)
+			// new assets id: drop font/skin/icons, load what the SD card has (no-op if unchanged)
 			if (mode == UI_MODE_CONNECTED) cache_switch(&cache, &ui, assets, (u32)now);
-			// L + R held when the first hello arrives: start in battery saver
-			if (first && mode == UI_MODE_CONNECTED && (keys & KEY_L) && (keys & KEY_R))
-				ui_set_saver(&ui, 1);
 		} else if (fromPc && ui.mode == UI_MODE_CONNECTED) {
 			// Any valid data packet shows the PC is alive, not only hellos.
 			// (In battery saver everything but hellos is dropped unparsed.)
@@ -486,6 +521,44 @@ static void receivePackets(u64 now, u32 keys)
 			} else if (ui_packet(&ui, rx, n) > 0) {
 				lastHello = now;
 			}
+		}
+	}
+}
+
+// Not connected: let ui.c run discovery; while the chooser is open, handle
+// its input and keep asking every listed PC ("3DSI") to show its symbols.
+// Nothing else is sent to a PC before it is picked (a 3DSP would make that PC
+// latch onto this 3DS).
+static void runDiscovery(u64 now, u32 keys)
+{
+	static u64 lastIdent = 0;
+	UiCand pick;
+	bool lr = (keys & KEY_L) && (keys & KEY_R);
+	if (ui_disc_tick(&ui, (u32)now, lr, &pick)) {
+		connectTo(&pick, now, keys, false);
+		return;
+	}
+	if (ui.mode != UI_MODE_CHOOSER) return;
+
+	touchPosition touch;
+	u32 down = hidKeysDown();
+	hidTouchRead(&touch);
+	if (ui_chooser_touch(&ui, (keys & KEY_TOUCH) != 0, touch.px, touch.py, &pick)
+		|| ui_chooser_key(&ui, (down & KEY_DDOWN) ? 1 : (down & KEY_DUP) ? -1 : 0, (down & KEY_A) != 0, &pick)) {
+		connectTo(&pick, now, keys, true);
+		return;
+	}
+	if (sock >= 0 && now - lastIdent >= IDENT_MS) {
+		lastIdent = now;
+		for (int i = 0; i < UI_MAX_CAND; i++) {
+			const UiCand *c = &ui.cands[i];
+			struct sockaddr_in to;
+			if (!c->used || c->legacy) continue;    // the script has no symbols to show
+			memset(&to, 0, sizeof(to));
+			to.sin_family = AF_INET;
+			to.sin_addr.s_addr = c->ip;
+			to.sin_port = c->port;
+			sendto(sock, "3DSI", 4, 0, (const struct sockaddr *)&to, sizeof(to));
 		}
 	}
 }
@@ -500,6 +573,7 @@ int main(void)
 
 	ui_init(&ui);
 	cache_init(&cache, CACHE_DIR);
+	ui_set_pair(&ui, pair_load(PAIR_FILE));   // UI_PAIR_NONE without a card / file
 
 	// New 3DS? Only used for the on-screen note: on a New 3DS libctru's
 	// hidInit() already started ir:rst and hidScanInput() merges ZL/ZR and the
@@ -573,7 +647,7 @@ int main(void)
 		if (sock < 0 && now >= nextSockTry && !openSocket()) nextSockTry = now + 1000;   // Wi-Fi not back yet
 
 		ui_tick(&ui, (u32)now);
-		receivePackets(now, keys);
+		receivePackets(now);
 
 		// Wi-Fi may come up (or change) after launch: keep the shown IP current.
 		if (!connected && now - lastIpCheck >= 2000) {
@@ -590,7 +664,10 @@ int main(void)
 		}
 
 		if (connected && now - lastHello > HELLO_TIMEOUT_MS) disconnect(now);
+		if (!connected) runDiscovery(now, keys);
 
+		suppressKeys &= keys;               // released once = reported again from the next press
+		keys &= ~suppressKeys;
 		bool active = keys != 0;            // something is held (buttons or stylus)
 		if (connected) {
 			circlePosition cpad, cstick;
@@ -609,13 +686,31 @@ int main(void)
 				ui_touch(&ui, touching, touch.px, touch.py, &act);
 				if (act.type != UI_ACT_NONE) queueAction(&act, NULL, 0);
 
+				static char typed[UI_CHAT_MAX_TEXT * 4 + 4];
+
+				// The Chat button: type a line (or a /command) with the system keyboard.
+				if (ui_take_chat_request(&ui)) {
+					bool ok = runKeyboard(&in, "", "Chat or /command", UI_CHAT_MAX_TEXT, typed, sizeof(typed));
+					now = osGetTime();
+					lastHello = now;            // we were blocked; the PC was told (bit3)
+					lastSend = 0;
+					ui_keyboard_done(&ui, now);
+					int len = utf8Fit(typed, UI_CHAT_MAX_TEXT);
+					if (ok && len > 0) {        // cancelled or empty: nothing is sent
+						UiAction chat = {UI_ACT_CHAT, 0, 0, 0};
+						queueAction(&chat, typed, len);
+					}
+					hidScanInput();
+					keys = hidKeysHeld() & ~(u32)KEY_TOUCH;
+					touching = false;
+				}
+
 				// A menu text box was tapped: edit it with the system keyboard.
 				int kbItem;
 				u16 kbLayout;
 				const char *kbText, *kbTitle;
 				if (ui_take_keyboard_request(&ui, &kbItem, &kbLayout, &kbText, &kbTitle)) {
-					static char typed[UI_KB_MAX_TEXT * 4 + 4];
-					bool ok = runKeyboard(&in, kbText, kbTitle, typed, sizeof(typed));
+					bool ok = runKeyboard(&in, kbText, kbTitle, UI_KB_MAX_TEXT, typed, sizeof(typed));
 					now = osGetTime();
 					lastHello = now;            // we were blocked; the PC was told (bit3)
 					lastSend = 0;               // report "keyboard closed" right away
@@ -641,23 +736,27 @@ int main(void)
 			in.cstickY = cstick.dy;
 			in.touchX  = touching && !mod ? touch.px : 0;
 			in.touchY  = touching && !mod ? touch.py : 0;
-			in.soft    = mod ? ui.soft : 0;   // incl. bit2 = battery saver
+			in.soft    = mod ? ui_soft_bits(&ui) : 0;   // incl. bit2 = battery saver
 			in.battery = battery;
 
 			bool changed = differs(&in, &sent);
 			if (changed || active) lastActivity = now;
 			u64 beat = now - lastActivity < ACTIVE_HOLD_MS ? HEARTBEAT_MS : HEARTBEAT_IDLE_MS;
+			// A tap on Perspective / Swap hands: sent at once (the soft byte changed),
+			// repeated every 60 ms for 250 ms, then the cleared state follows.
+			if (mod && ui_soft_pending(&ui)) beat = SOFT_TAP_MS;
 			if (changed || now - lastSend >= beat) {
 				u8 pkt[INPUT_LEN];
 				buildInput(pkt, &in);
 				sendto(sock, pkt, sizeof(pkt), 0, (struct sockaddr *)&pc, sizeof(pc));
 				sent = in;
 				lastSend = now;
+				if (mod) ui_soft_sent(&ui);
 			}
 
 			serviceActions(now);
 
-			// ---- asset requests (font, palette, skin, icons); none in battery saver ----
+			// ---- asset requests (font, palette, skin, logo, icons); none in battery saver ----
 			UiRequest req[UI_MAX_REQ];
 			int nreq = ui_requests(&ui, (u32)now, req);
 			for (int i = 0; i < nreq; i++) {
@@ -688,7 +787,7 @@ int main(void)
 			updateStereo();
 			// A redraw can take tens of ms: empty the socket again right after
 			// it so a burst of chunk packets does not overflow the receive buffer.
-			if (redraw(now, false)) receivePackets(osGetTime(), keys);
+			if (redraw(now, false)) receivePackets(osGetTime());
 		} else if (gfxIs3D()) {
 			// screens dark: draw nothing, and do not leave the 3D barrier powered
 			gfxSet3D(false);
@@ -703,7 +802,7 @@ int main(void)
 		wasSaver = ui.saver != 0;
 
 		// Sleep for what is left of the poll period, not a fixed time on top of the work.
-		s64 left = (connected ? POLL_NS : IDLE_POLL_NS) - (s64)(osGetTime() - now) * 1000000LL;
+		s64 left = (connected || ui.mode == UI_MODE_CHOOSER ? POLL_NS : IDLE_POLL_NS) - (s64)(osGetTime() - now) * 1000000LL;
 		if (left < 1000000LL) left = 1000000LL;
 		svcSleepThread(left);
 	}

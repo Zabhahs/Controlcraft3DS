@@ -230,13 +230,24 @@ static void send_icon(int id, const char *name, int kind, int r, int g, int b)
 
 static UiAction tap(int x, int y)
 {
-	UiAction a, b;
+	// buttons and menus act on touch-down or release, inventory slots on release;
+	// never both, and never while the stylus just rests
+	UiAction a, b, c;
 	ui_touch(&ui, 1, x, y, &a);
-	ui_touch(&ui, 1, x, y, &b);   // still held: no second action
+	ui_touch(&ui, 1, x, y, &b);
 	CHECK(b.type == UI_ACT_NONE);
-	ui_touch(&ui, 0, 0, 0, &b);
-	CHECK(b.type == UI_ACT_NONE);
-	return a;
+	ui_touch(&ui, 0, 0, 0, &c);
+	CHECK(a.type == UI_ACT_NONE || c.type == UI_ACT_NONE);
+	return a.type != UI_ACT_NONE ? a : c;
+}
+
+// Lets a Perspective / Swap hands tap run out (two packets, 250 ms).
+static void finish_soft_tap(void)
+{
+	ui_soft_sent(&ui);
+	ui_soft_sent(&ui);
+	ui_tick(&ui, ui.nowMs + UI_SOFT_HOLD_MS);
+	CHECK(!ui_soft_pending(&ui) && ui_soft_bits(&ui) == ui.soft);
 }
 
 static UiAction tap_slot(int slot)
@@ -245,6 +256,189 @@ static UiAction tap_slot(int slot)
 	ui_slot_rect(slot, &x, &y);
 	CHECK(ui_slot_at(x + 17, y + 17) == slot);
 	return tap(x + 17, y + 17);
+}
+
+// --------------------------------------------------- drag and drop, soft taps
+static void test_drag(void)
+{
+	UiAction a;
+	int x0, y0, x1, y1, bx, by, bw, bh;
+	uint32_t t = 50000;
+	ui_tick(&ui, t);
+	CHECK(ui.selSlot == -1 && ui.pressSlot == -1 && !ui.dragging);
+	CHECK(inv[2].id == 1 && inv[22].id == 0 && inv[3].id == 2 && inv[9].id != 0 && inv[10].id != 0 && inv[23].id == 0);
+
+	// ---- drag slot 2 (stone x64) onto the empty slot 22: swap on release, nothing before ----
+	ui_slot_rect(2, &x0, &y0);
+	ui_slot_rect(22, &x1, &y1);
+	ui.dirtyBot = 0;
+	ui_touch(&ui, 1, x0 + 17, y0 + 17, &a);
+	CHECK(a.type == UI_ACT_NONE && ui.pressSlot == 2 && !ui.dragging && !ui.dirtyBot);
+	ui_touch(&ui, 1, x0 + 21, y0 + 12, &a);             // 5 px: still a tap
+	CHECK(a.type == UI_ACT_NONE && !ui.dragging && !ui.dirtyBot);
+	ui_touch(&ui, 1, x0 + 17, y0 + 10, &a);             // 7 px: a drag
+	CHECK(a.type == UI_ACT_NONE && ui.dragging && ui.dirtyBot && ui.selSlot == -1);
+	ui.dirtyBot = 0;
+	ui_touch(&ui, 1, x0 + 17, y0 + 10, &a);             // stylus at rest: no redraw
+	CHECK(!ui.dirtyBot);
+	ui_touch(&ui, 1, x0 + 18, y0 + 10, &a);             // one pixel: redraw
+	CHECK(ui.dirtyBot && a.type == UI_ACT_NONE);
+	ui_touch(&ui, 1, 150, 112, &a);                     // on the way, between slots
+	CHECK(a.type == UI_ACT_NONE);
+	ui_draw_bottom(&ui, bot);
+	write_bmp("60_drag_in_progress_bottom", bot, UI_BOT_W, UI_BOT_H);
+	{
+		// the source slot is drawn empty, the stack is under the stylus
+		static uint8_t idle[UI_BOT_W * UI_BOT_H * 3];
+		int rx0, ry0, rx1, ry1;
+		UiState *u = &ui;
+		uint8_t d = u->dragging;
+		u->dragging = 0;
+		ui_draw_bottom(&ui, idle);
+		u->dragging = d;
+		CHECK(ui_diff_rect(bot, idle, UI_BOT_W, UI_BOT_H, &rx0, &ry0, &rx1, &ry1));
+		CHECK(rx0 <= x0 + 8 && ry0 <= 112 - 16 && rx1 >= 150 + 12 && ry1 >= y0 + 20);
+	}
+	ui_touch(&ui, 1, x1 + 17, y1 + 17, &a);
+	CHECK(a.type == UI_ACT_NONE);
+	ui_draw_bottom(&ui, bot);
+	write_bmp("60b_drag_over_slot_bottom", bot, UI_BOT_W, UI_BOT_H);
+	CHECK(bot[(y1 * UI_BOT_W + x1 + 10) * 3] == 255);   // target slot framed white
+	ui_touch(&ui, 0, 0, 0, &a);
+	CHECK(a.type == UI_ACT_SWAP && a.a == 2 && a.b == 22 && ui.selSlot == -1 && !ui.dragging && ui.pressSlot == -1);
+	ui_touch(&ui, 0, 0, 0, &a);
+	CHECK(a.type == UI_ACT_NONE);
+
+	// ---- drag slot 3 onto the Drop button: action 3 for the source slot ----
+	ui_slot_rect(3, &x0, &y0);
+	ui_button_rect(UI_BTN_DROP, &bx, &by, &bw, &bh);
+	ui_touch(&ui, 1, x0 + 17, y0 + 17, &a);
+	ui_touch(&ui, 1, x0 + 30, y0 + 30, &a);
+	ui_touch(&ui, 1, bx + bw / 2, by + bh / 2, &a);
+	CHECK(a.type == UI_ACT_NONE && ui.dragging);
+	ui_draw_bottom(&ui, bot);
+	write_bmp("60c_drag_over_drop_bottom", bot, UI_BOT_W, UI_BOT_H);
+	ui_touch(&ui, 0, 0, 0, &a);
+	CHECK(a.type == UI_ACT_DROP && a.a == 3 && ui.selSlot == -1);
+
+	// ---- dragged off to nowhere: the item is just selected (as a tap would) ----
+	ui_touch(&ui, 1, x0 + 17, y0 + 17, &a);
+	ui_touch(&ui, 1, 200, 6, &a);                       // the panel's title strip: no slot, no button
+	CHECK(ui.dragging && ui_slot_at(200, 6) < 0 && ui_button_at(200, 6) < 0);
+	ui_touch(&ui, 0, 0, 0, &a);
+	CHECK(a.type == UI_ACT_NONE && ui.selSlot == 3);
+	a = tap_slot(3);                                    // tap it again: hotbar select, deselect
+	CHECK(a.type == UI_ACT_SELECT && a.a == 3 && ui.selSlot == -1);
+
+	// ---- tap, then a wobbly second "tap" that leaves the slot and comes back: still a swap ----
+	a = tap_slot(9);
+	CHECK(a.type == UI_ACT_NONE && ui.selSlot == 9);
+	ui_slot_rect(10, &x0, &y0);
+	ui_touch(&ui, 1, x0 + 17, y0 + 17, &a);
+	ui_touch(&ui, 1, x0 + 17, y0 + 27, &a);             // 10 px inside the slot: counts as a drag
+	CHECK(ui.dragging && ui.selSlot == 9);
+	ui_touch(&ui, 1, x0 + 16, y0 + 18, &a);
+	ui_touch(&ui, 0, 0, 0, &a);
+	CHECK(a.type == UI_ACT_SWAP && a.a == 9 && a.b == 10 && ui.selSlot == -1);
+
+	// ---- an empty slot cannot be picked up ----
+	ui_slot_rect(22, &x0, &y0);
+	ui_slot_rect(23, &x1, &y1);
+	ui_touch(&ui, 1, x0 + 17, y0 + 17, &a);
+	ui_touch(&ui, 1, x1 + 17, y1 + 17, &a);
+	CHECK(!ui.dragging);
+	ui_touch(&ui, 0, 0, 0, &a);
+	CHECK(a.type == UI_ACT_NONE && ui.selSlot == -1);
+
+	// ---- the inventory becomes unavailable while an item is carried: nothing is sent ----
+	ui_slot_rect(2, &x0, &y0);
+	ui_touch(&ui, 1, x0 + 17, y0 + 17, &a);
+	ui_touch(&ui, 1, x0 + 60, y0 - 40, &a);
+	CHECK(ui.dragging);
+	send_state(1, 7, PLAYER_X + 0.5, PLAYER_Z - 0.25, 64, 40, 15, 13, 2, NULL, 0);
+	ui_touch(&ui, 1, x0 + 61, y0 - 40, &a);
+	CHECK(!ui.dragging && ui.pressSlot == -1);
+	ui_touch(&ui, 0, 0, 0, &a);
+	CHECK(a.type == UI_ACT_NONE && ui.selSlot == -1);
+	send_state(3, 7, PLAYER_X + 0.5, PLAYER_Z - 0.25, 64, 40, 15, 13, 2, NULL, 0);
+
+	// ---- a short tap on Perspective / Swap hands is reported for 250 ms and two packets ----
+	for (int which = 0; which < 2; which++) {
+		int btn = which ? UI_BTN_SWAP : UI_BTN_PICK;
+		uint8_t bit = which ? UI_SOFT_SWAP : UI_SOFT_PICK;
+		t += 10000;
+		ui_tick(&ui, t);
+		ui_button_rect(btn, &bx, &by, &bw, &bh);
+		CHECK(ui_button_at(bx, by) == btn && ui_button_at(bx + bw - 1, by + bh - 1) == btn && ui_button_at(bx + bw / 2, by + bh / 2) == btn);
+		ui_touch(&ui, 1, bx + bw / 2, by + bh / 2, &a);
+		CHECK(a.type == UI_ACT_NONE && ui.soft == bit && ui_soft_bits(&ui) == bit && ui_soft_pending(&ui));
+		ui_touch(&ui, 0, 0, 0, &a);                     // lifted within the same poll
+		CHECK(ui.soft == 0 && ui_soft_bits(&ui) == bit);
+		ui_soft_sent(&ui);
+		ui_tick(&ui, t + 1000);                         // long ago, but only one packet went out
+		CHECK(ui_soft_bits(&ui) == bit);
+		ui_tick(&ui, t);
+		ui_soft_sent(&ui);
+		ui_tick(&ui, t + UI_SOFT_HOLD_MS - 1);          // two packets, but not 250 ms yet
+		CHECK(ui_soft_bits(&ui) == bit && ui_soft_pending(&ui));
+		ui.dirtyBot = 0;
+		ui_tick(&ui, t + UI_SOFT_HOLD_MS);
+		CHECK(ui_soft_bits(&ui) == 0 && !ui_soft_pending(&ui) && ui.dirtyBot);
+	}
+	// held longer than that: reported for as long as it is held
+	t += 10000;
+	ui_tick(&ui, t);
+	ui_button_rect(UI_BTN_PICK, &bx, &by, &bw, &bh);
+	ui_touch(&ui, 1, bx + 5, by + 5, &a);
+	ui_soft_sent(&ui); ui_soft_sent(&ui);
+	ui_tick(&ui, t + 2000);
+	ui_touch(&ui, 1, bx + 5, by + 5, &a);
+	CHECK(ui_soft_bits(&ui) == UI_SOFT_PICK && !ui_soft_pending(&ui));
+	ui_touch(&ui, 0, 0, 0, &a);
+	CHECK(ui_soft_bits(&ui) == 0);
+	// the labels fit their buttons
+	{
+		static const char *const names[UI_BTN_COUNT] = {"Perspective", "Swap hands", "Drop", "Chat", "Battery saver"};
+		int prevEnd = 0;
+		for (int i = 0; i < UI_BTN_COUNT; i++) {
+			ui_button_rect(i, &bx, &by, &bw, &bh);
+			printf("button %-13s text %d px in %d px\n", names[i], ui_text_width(&ui, names[i], 1), bw);
+			CHECK(ui_text_width(&ui, names[i], 1) <= bw - 8);
+			CHECK(bx >= prevEnd && bx + bw <= UI_BOT_W && bw >= 44 && bh >= 30);   // no overlap, on screen, tappable
+			prevEnd = bx + bw;
+		}
+	}
+	ui_draw_bottom(&ui, bot);
+	write_bmp("61_button_row_bottom", bot, UI_BOT_W, UI_BOT_H);
+
+	// ---- Chat button: asks main.c for the keyboard once; the typed line goes out as action 6 ----
+	CHECK(!ui_take_chat_request(&ui));
+	ui_button_rect(UI_BTN_CHAT, &bx, &by, &bw, &bh);
+	a = tap(bx + bw / 2, by + bh / 2);
+	CHECK(a.type == UI_ACT_NONE && ui.soft == 0 && !ui.saver);
+	CHECK(ui_take_chat_request(&ui) == 1 && ui_take_chat_request(&ui) == 0);
+	{
+		uint8_t out[UI_ACTION_MAX + 8];
+		static const char line[] = "/time set day";
+		char big[200];
+		UiAction chat = {UI_ACT_CHAT, 0, 0, 0};
+		memset(out, 0xEE, sizeof(out));
+		int n = ui_build_action(out, 0x5A, &chat, line, 13);
+		CHECK(n == 23 && memcmp(out, "3DSA", 4) == 0 && out[4] == 0x5A && out[5] == 6 && out[6] == 0 && out[7] == 13
+			&& out[8] == 0 && out[9] == 0 && memcmp(out + 10, line, 13) == 0 && out[23] == 0xEE);
+		memset(big, 'x', sizeof(big));
+		memset(out, 0xEE, sizeof(out));
+		n = ui_build_action(out, 1, &chat, big, 200);            // never more than 120 bytes of text
+		CHECK(UI_ACTION_MAX == 130 && n == 130 && out[7] == 120 && out[129] == 'x' && out[130] == 0xEE);
+		UiAction text = {UI_ACT_MENU_TEXT, 3, 0, 7};
+		n = ui_build_action(out, 2, &text, big, 200);            // menu text boxes keep their 64
+		CHECK(n == 74 && out[5] == 5 && out[6] == 3 && out[7] == 64 && out[8] == 7);
+	}
+	ui_set_saver(&ui, 1);                                       // no chat from battery saver
+	ui.chatWanted = 1;
+	CHECK(ui_take_chat_request(&ui) == 0);
+	ui_set_saver(&ui, 0);
+	ui_tick(&ui, 0);
 }
 
 // ------------------------------------------------------------------- menus
@@ -551,6 +745,233 @@ static void test_menus(void)
 	CHECK(!ui_menu_active(&ui));
 }
 
+static int rnd_next(uint32_t *seed);
+
+// ------------------------------------------------------------------ pairing
+// An IPv4 address the way recvfrom() delivers it (bytes a, b, c, d in memory).
+static uint32_t ip4(int a, int b, int c, int d)
+{
+	uint8_t bytes[4] = {(uint8_t)a, (uint8_t)b, (uint8_t)c, (uint8_t)d};
+	uint32_t v;
+	memcpy(&v, bytes, 4);
+	return v;
+}
+
+#define PAIR(a, b, c) ((uint16_t)((a) | ((b) << 4) | ((c) << 8)))
+#define PORT_N 0xB922   /* some port in network byte order; opaque to ui.c */
+
+static void test_pairing(void)
+{
+	UiCand c;
+	UiAction a;
+	uint32_t assets, t = 700000;
+	uint16_t code;
+	int x, y, w, h;
+	const uint32_t A = ip4(192, 168, 1, 20), B = ip4(192, 168, 1, 31), C = ip4(192, 168, 1, 104);
+	const uint16_t codeA = PAIR(4, 11, 2), codeB = PAIR(1, 0, 10), codeC = PAIR(7, 9, 3);
+
+	// ---- hello with a pair code ----
+	{
+		uint8_t h11[12] = {'3', 'D', 'S', 'H', 3, 0x01, 0x00, 0xED, 0x5E, 0xB4, 0x02, 0x77};
+		CHECK(ui_parse_hello(h11, 11, &assets, &code) == 2 && assets == 0x5EED0001u && code == codeA && code == 0x02B4);
+		CHECK(ui_parse_hello(h11, 12, &assets, &code) == 2 && code == codeA);          // longer: still fine
+		CHECK(ui_parse_hello(h11, 10, &assets, &code) == 2 && assets == 0x5EED0001u && code == UI_PAIR_NONE);
+		CHECK(ui_parse_hello(h11, 9, &assets, &code) == 2 && code == UI_PAIR_NONE);    // older mod
+		CHECK(ui_parse_hello(h11, 4, &assets, &code) == 1 && code == UI_PAIR_NONE && assets == 0);
+		h11[9] = 0xC4;                                                                  // a symbol > 11
+		CHECK(ui_parse_hello(h11, 11, &assets, &code) == 2 && code == UI_PAIR_NONE && assets == 0x5EED0001u);
+		h11[9] = 0xB4; h11[10] = 0x12;                                                  // top bits set
+		CHECK(ui_parse_hello(h11, 11, &assets, &code) == 2 && code == UI_PAIR_NONE);
+		CHECK(ui_pair_valid(0) && ui_pair_valid(0x0BBB) && !ui_pair_valid(0x0C00) && !ui_pair_valid(0x00C0)
+			&& !ui_pair_valid(0x000C) && !ui_pair_valid(0x1000) && !ui_pair_valid(UI_PAIR_NONE));
+	}
+
+	// ---- one PC: connect without asking, after the discovery window ----
+	ui_set_mode(&ui, UI_MODE_CONNECTED);
+	ui_disc_hello(&ui, A, PORT_N, 0, 1, codeA, t);                  // ignored while connected
+	ui_set_mode(&ui, UI_MODE_WAITING);
+	ui_set_pair(&ui, UI_PAIR_NONE);
+	CHECK(!ui_disc_tick(&ui, t, 0, &c) && ui.mode == UI_MODE_WAITING);
+	ui_disc_hello(&ui, A, PORT_N, 0, 0xAAAA0001u, codeA, t);
+	CHECK(!ui_disc_tick(&ui, t, 0, &c));
+	ui_disc_hello(&ui, A, PORT_N, 0, 0xAAAA0001u, codeA, t + 1000); // the same PC again: no second entry
+	CHECK(!ui_disc_tick(&ui, t + UI_DISC_WINDOW_MS - 1, 0, &c) && ui.mode == UI_MODE_WAITING);
+	CHECK(ui_disc_tick(&ui, t + UI_DISC_WINDOW_MS, 1, &c));        // L + R does not matter with one PC
+	CHECK(c.ip == A && c.port == PORT_N && c.code == codeA && c.assets == 0xAAAA0001u && !c.legacy && ui.mode == UI_MODE_WAITING);
+	ui_set_mode(&ui, UI_MODE_CONNECTED);                            // what main.c does next
+	ui_set_mode(&ui, UI_MODE_WAITING);                              // ... and after a disconnect
+	CHECK(!ui_disc_tick(&ui, t + 5000, 0, &c));                     // table was cleared: discovery starts over
+
+	// legacy script alone: as before
+	t += 10000;
+	ui_disc_hello(&ui, B, PORT_N, 1, 0, UI_PAIR_NONE, t);
+	CHECK(ui_disc_tick(&ui, t + UI_DISC_WINDOW_MS, 0, &c) && c.ip == B && c.legacy && c.code == UI_PAIR_NONE);
+	ui_set_mode(&ui, UI_MODE_LEGACY);
+	ui_set_mode(&ui, UI_MODE_WAITING);
+
+	// ---- three PCs, nothing remembered: the chooser ----
+	t += 10000;
+	ui.dirtyTop = ui.dirtyBot = 0;
+	ui_disc_hello(&ui, A, PORT_N, 0, 0xAAAA0001u, codeA, t);
+	ui_disc_hello(&ui, B, PORT_N, 0, 0xBBBB0002u, codeB, t + 400);
+	ui_disc_hello(&ui, C, PORT_N, 0, 0, codeC, t + 900);
+	CHECK(!ui_disc_tick(&ui, t + 1100, 0, &c) && ui.mode == UI_MODE_WAITING && !ui_top_wants_stereo(&ui));
+	CHECK(!ui_disc_tick(&ui, t + 1200, 0, &c) && ui.mode == UI_MODE_CHOOSER && ui.dirtyTop && ui.dirtyBot && ui_top_wants_stereo(&ui));
+	shot("40_chooser");
+	stereo_pair("40b_chooser_stereo_left_right_top");
+	CHECK(ui_chooser_row(&ui, 0, &x, &y, &w, &h) == 0 && ui_chooser_row(&ui, 2, &x, &y, &w, &h) == 2 && y + h <= UI_BOT_H);
+	CHECK(ui_chooser_row(&ui, 3, &x, &y, &w, &h) == -1);
+	CHECK(ui_requests(&ui, t, (UiRequest[UI_MAX_REQ]){{0, 0}}) == 0);
+	ui_touch(&ui, 1, 100, 100, &a);                                 // the normal touch UI is off
+	CHECK(a.type == UI_ACT_NONE);
+	ui_touch(&ui, 0, 0, 0, &a);
+
+	// press row 0, slide to row 2, lift: nothing
+	ui_chooser_row(&ui, 0, &x, &y, &w, &h);
+	CHECK(!ui_chooser_touch(&ui, 1, x + 20, y + 10, &c) && ui.chooserPress == 0);
+	{
+		int x2, y2, w2, h2;
+		ui_chooser_row(&ui, 2, &x2, &y2, &w2, &h2);
+		CHECK(!ui_chooser_touch(&ui, 1, x2 + 20, y2 + 10, &c));
+	}
+	CHECK(!ui_chooser_touch(&ui, 0, 0, 0, &c) && ui.chooserPress == -1);
+	// tap outside every row: nothing
+	CHECK(!ui_chooser_touch(&ui, 1, 2, 2, &c) && !ui_chooser_touch(&ui, 0, 0, 0, &c));
+	// D-pad: down, down, (down: stays), up; A picks the focused row
+	CHECK(!ui_chooser_key(&ui, 1, 0, &c) && ui.chooserFocus == 1);
+	CHECK(!ui_chooser_key(&ui, 1, 0, &c) && ui.chooserFocus == 2);
+	CHECK(!ui_chooser_key(&ui, 1, 0, &c) && ui.chooserFocus == 2);
+	CHECK(!ui_chooser_key(&ui, -1, 0, &c) && ui.chooserFocus == 1);
+	CHECK(ui_chooser_key(&ui, 0, 1, &c) && c.ip == B && c.code == codeB && c.assets == 0xBBBB0002u);
+	// tap row 2 (held: shown pressed)
+	ui_chooser_row(&ui, 2, &x, &y, &w, &h);
+	CHECK(!ui_chooser_touch(&ui, 1, x + w - 5, y + h - 2, &c) && ui.chooserPress == 2);
+	ui_draw_bottom(&ui, bot);
+	write_bmp("40c_chooser_row_pressed_bottom", bot, UI_BOT_W, UI_BOT_H);
+	CHECK(ui_chooser_touch(&ui, 0, 0, 0, &c) && c.ip == C && c.code == codeC);
+	CHECK(ui.mode == UI_MODE_CHOOSER);                              // main.c connects; ui.c only reports
+
+	// B and C fall silent: one PC left, but the chooser stays until it is tapped
+	ui_disc_hello(&ui, A, PORT_N, 0, 0xAAAA0001u, codeA, t + 2900);
+	CHECK(!ui_disc_tick(&ui, t + 400 + UI_CAND_EXPIRE_MS, 0, &c) && ui_chooser_row(&ui, 2, &x, &y, &w, &h) == 2);   // exactly 2.5 s: still listed
+	CHECK(!ui_disc_tick(&ui, t + 901 + UI_CAND_EXPIRE_MS, 0, &c) && ui.mode == UI_MODE_CHOOSER);
+	CHECK(ui_chooser_row(&ui, 0, &x, &y, &w, &h) == 0 && ui_chooser_row(&ui, 1, &x, &y, &w, &h) == -1 && ui.chooserFocus == 0);
+	shot("40d_chooser_one_left");
+	// A too: back to the waiting screen
+	CHECK(!ui_disc_tick(&ui, t + 2901 + UI_CAND_EXPIRE_MS, 0, &c) && ui.mode == UI_MODE_WAITING && ui.dirtyTop);
+
+	// ---- remembered code ----
+	t += 20000;
+	ui_set_pair(&ui, codeB);
+	ui_disc_hello(&ui, A, PORT_N, 0, 1, codeA, t);
+	ui_disc_hello(&ui, B, PORT_N, 0, 2, codeB, t + 100);
+	CHECK(ui_disc_tick(&ui, t + 1200, 0, &c) && c.ip == B && ui.mode == UI_MODE_WAITING);   // straight to the known PC
+	CHECK(!ui_disc_tick(&ui, t + 1200, 1, &c) && ui.mode == UI_MODE_CHOOSER);              // L + R: ask anyway
+	ui_set_mode(&ui, UI_MODE_WAITING);
+	t += 20000;
+	ui_disc_hello(&ui, A, PORT_N, 0, 1, codeB, t);                                          // two PCs with the remembered code
+	ui_disc_hello(&ui, B, PORT_N, 0, 2, codeB, t + 100);
+	CHECK(!ui_disc_tick(&ui, t + 1200, 0, &c) && ui.mode == UI_MODE_CHOOSER);
+	ui_set_mode(&ui, UI_MODE_WAITING);
+	t += 20000;
+	ui_set_pair(&ui, codeC);                                                                // remembered PC is not there
+	ui_disc_hello(&ui, A, PORT_N, 0, 1, codeA, t);
+	ui_disc_hello(&ui, B, PORT_N, 0, 2, codeB, t + 100);
+	CHECK(!ui_disc_tick(&ui, t + 1200, 0, &c) && ui.mode == UI_MODE_CHOOSER);
+	ui_set_mode(&ui, UI_MODE_WAITING);
+	ui_set_pair(&ui, 0x0C00);                                                               // invalid: same as none
+	CHECK(ui.pairCode == UI_PAIR_NONE);
+
+	// ---- a full table: six rows; the seventh PC is not listed ----
+	t += 20000;
+	ui_disc_hello(&ui, A, PORT_N, 0, 1, codeA, t);
+	ui_disc_hello(&ui, B, PORT_N, 0, 2, codeB, t);
+	ui_disc_hello(&ui, C, PORT_N, 0, 3, UI_PAIR_NONE, t);                                   // older mod: no code
+	ui_disc_hello(&ui, ip4(10, 0, 0, 7), PORT_N, 1, 0, UI_PAIR_NONE, t);                    // legacy script
+	ui_disc_hello(&ui, ip4(192, 168, 100, 200), PORT_N, 0, 4, PAIR(0, 5, 6), t);
+	ui_disc_hello(&ui, ip4(192, 168, 1, 77), PORT_N, 0, 5, PAIR(8, 3, 3), t);
+	ui_disc_hello(&ui, ip4(192, 168, 1, 78), PORT_N, 0, 6, PAIR(1, 1, 1), t);
+	CHECK(!ui_disc_tick(&ui, t + 1200, 0, &c) && ui.mode == UI_MODE_CHOOSER);
+	CHECK(ui_chooser_row(&ui, 5, &x, &y, &w, &h) == 5 && y + h <= UI_BOT_H && ui_chooser_row(&ui, 6, &x, &y, &w, &h) == -1);
+	shot("41_chooser_six");
+
+	// ---- random hellos, ticks and input: nothing may crash or overflow ----
+	{
+		uint32_t seed = 4711;
+		#define RND() rnd_next(&seed)
+		for (int i = 0; i < 40000; i++) {
+			t += (uint32_t)(RND() % 400);
+			if (RND() % 3) ui_disc_hello(&ui, ip4(10, 0, 0, RND() % 10), (uint16_t)RND(), RND() % 5 == 0, (uint32_t)RND(), (uint16_t)(RND() % 8 ? RND() & 0x0FFF : RND()), t);
+			if (RND() % 50 == 0) ui_set_pair(&ui, (uint16_t)RND());
+			int n = 0, picked = ui_disc_tick(&ui, t, RND() % 4 == 0, &c);
+			for (int k = 0; k < UI_MAX_CAND; k++) n += ui.cands[k].used;
+			CHECK(n <= UI_MAX_CAND && (ui.mode == UI_MODE_WAITING || ui.mode == UI_MODE_CHOOSER) && (ui.mode != UI_MODE_CHOOSER || n >= 1));
+			if (!picked) picked = ui_chooser_touch(&ui, RND() % 3 != 0, RND() % 320, RND() % 240, &c);
+			if (!picked) picked = ui_chooser_key(&ui, RND() % 3 - 1, RND() % 9 == 0, &c);
+			if (picked) {
+				CHECK(c.used && (c.code == UI_PAIR_NONE || ui_pair_valid(c.code)));
+				ui_set_mode(&ui, c.legacy ? UI_MODE_LEGACY : UI_MODE_CONNECTED);
+				ui_set_mode(&ui, UI_MODE_WAITING);
+			}
+			if (i % 400 == 0) {
+				ui_draw_top_eye(&ui, top, i & 1 ? 1 : -1, 1.0f);
+				ui_draw_bottom(&ui, bot);
+			}
+		}
+		#undef RND
+	}
+	ui_set_mode(&ui, UI_MODE_CONNECTED);
+	ui_set_mode(&ui, UI_MODE_WAITING);
+	ui_set_pair(&ui, UI_PAIR_NONE);
+
+	// ---- all twelve symbols (and "no code") on a light and a dark background ----
+	for (int i = 0; i < UI_TOP_W * UI_TOP_H; i++) {
+		uint8_t v = (i % UI_TOP_W) < UI_TOP_W / 2 ? 255 : 40;
+		top[i * 3] = top[i * 3 + 1] = top[i * 3 + 2] = v;
+	}
+	for (int half = 0; half < 2; half++) {
+		for (int sym = 0; sym < 12; sym++)
+			ui_draw_symbol(&ui, top, UI_TOP_W, UI_TOP_H, half * 200 + 28 + (sym & 3) * 48, 34 + (sym / 4) * 56, 44, sym);
+		ui_draw_symbol(&ui, top, UI_TOP_W, UI_TOP_H, half * 200 + 28, 204, 44, 12);
+		ui_draw_symbol(&ui, top, UI_TOP_W, UI_TOP_H, half * 200 + 76, 204, 30, 15);
+		for (int sym = 0; sym < 12; sym++)   // small sizes
+			ui_draw_symbol(&ui, top, UI_TOP_W, UI_TOP_H, half * 200 + 106 + (sym % 6) * 15, 196 + (sym / 6) * 16, sym < 6 ? 12 : 9, sym);
+	}
+	write_bmp("42_pair_symbols_top", top, UI_TOP_W, UI_TOP_H);
+	{
+		static const int rgb[4][3] = {{224, 48, 48}, {48, 192, 64}, {48, 112, 240}, {248, 216, 32}};
+		for (int sym = 0; sym < 12; sym++) {
+			// centre of each symbol is its colour; its top edge is the dark outline
+			const uint8_t *p = top + ((34 + (sym / 4) * 56 + 4) * UI_TOP_W + 28 + (sym & 3) * 48) * 3;
+			CHECK(p[0] == rgb[sym & 3][0] && p[1] == rgb[sym & 3][1] && p[2] == rgb[sym & 3][2]);
+		}
+		const uint8_t *q = top + ((34 - 21) * UI_TOP_W + 28) * 3;   // 1 px inside the circle's top
+		CHECK(q[0] == 24 && q[1] == 24 && q[2] == 24);
+	}
+
+	// ---- the remembered code on the "SD card" ----
+	{
+		char path[400];
+		snprintf(path, sizeof(path), "%.200s/cache_test/pairdir/pair.bin", outDir);
+		remove(path);
+		CHECK(pair_load(path) == UI_PAIR_NONE);                 // no file
+		CHECK(pair_save(path, codeA) == 1 && pair_load(path) == codeA);   // directories are created
+		CHECK(pair_save(path, codeB) == 1 && pair_load(path) == codeB);
+		FILE *f = fopen(path, "wb");
+		CHECK(f != NULL);
+		if (f) { fwrite("junk12", 1, 6, f); fclose(f); }
+		CHECK(pair_load(path) == UI_PAIR_NONE);                 // wrong magic
+		f = fopen(path, "wb");
+		if (f) { fwrite("CCPR\x00\x0C", 1, 6, f); fclose(f); }
+		CHECK(pair_load(path) == UI_PAIR_NONE);                 // invalid code
+		f = fopen(path, "wb");
+		if (f) { fwrite("CCP", 1, 3, f); fclose(f); }
+		CHECK(pair_load(path) == UI_PAIR_NONE);                 // cut short
+		snprintf(path, sizeof(path), "%.200s/font.bin/x/pair.bin", outDir);
+		CHECK(pair_save(path, codeA) == 0 && pair_load(path) == UI_PAIR_NONE);   // no usable card
+	}
+}
+
 // ------------------------------------------------------------ skin + SD cache
 static uint8_t fontBits[2048];             // the test font, for answering requests
 static uint8_t atlas[UI_SKIN_BYTES];       // synthetic skin, one colour per cell
@@ -629,6 +1050,8 @@ static const struct { int id; const char *name; int kind, r, g, b; } testIcons[]
 	{301, "Enchanted Golden Apple", 2, 235, 190, 50}, {900, "Iron Helmet", 4, 215, 215, 215},
 };
 
+static void send_logo_part(int part);
+
 // Plays the PC: answers every request it can. Returns how many it answered.
 static int answer(const UiRequest *rq, int n)
 {
@@ -640,6 +1063,7 @@ static int answer(const UiRequest *rq, int n)
 			break;
 		case UI_REQ_PALETTE: send_palette(); done++; break;
 		case UI_REQ_SKIN: send_skin_part(rq[i].arg); done++; break;
+		case UI_REQ_LOGO: send_logo_part(rq[i].arg); done++; break;
 		case UI_REQ_ICON:
 			for (int k = 0; k < COUNT(testIcons); k++)
 				if (testIcons[k].id == rq[i].arg) {
@@ -709,6 +1133,202 @@ static void write_file(const char *path, const uint8_t *buf, long n)
 	fclose(f);
 }
 
+// ------------------------------------------------------- title screen + logo
+static uint8_t logoImg[UI_LOGO_BYTES];     // synthetic 256x64 logo, u16 LE pixels
+
+static void logo_put(int x, int y, int r, int g, int b)
+{
+	if (x < 0 || y < 0 || x >= UI_LOGO_W || y >= UI_LOGO_H) return;
+	unsigned p = 0x8000u | (unsigned)(r >> 3) | ((unsigned)(g >> 3) << 5) | ((unsigned)(b >> 3) << 10);
+	logoImg[(y * UI_LOGO_W + x) * 2] = (uint8_t)p;
+	logoImg[(y * UI_LOGO_W + x) * 2 + 1] = (uint8_t)(p >> 8);
+}
+
+// Text in the test font at an integer scale (a stand-in for the real artwork).
+static void logo_text(const char *t, int x, int y, int scale, int light, int r, int g, int b)
+{
+	for (; *t; t++, x += 6 * scale) {
+		int c = (unsigned char)*t;
+		const uint8_t *gl = &fontBits[((c >> 4) * 8) * 16 + (c & 15)];
+		for (int row = 0; row < 8; row++)
+			for (int col = 0; col < 8; col++)
+				if (gl[row * 16] & (0x80 >> col))
+					for (int sy = 0; sy < scale; sy++)
+						for (int sx = 0; sx < scale; sx++) {
+							int k = light ? 255 - (row * scale + sy) * 110 / (8 * scale) : 255;
+							logo_put(x + col * scale + sx, y + row * scale + sy, r * k / 255, g * k / 255, b * k / 255);
+						}
+	}
+}
+
+static void build_logo(void)
+{
+	memset(logoImg, 0, sizeof(logoImg));
+	logo_text("MINECRAFT", 20, 6, 4, 1, 200, 200, 200);      // 216 x 32, grey, lighter at the top
+	for (int y = 44; y < 58; y++)
+		for (int x = 84; x < 172; x++) logo_put(x, y, 60, 20, 20);
+	logo_text("JAVA EDITION", 92, 47, 1, 0, 255, 200, 60);
+}
+
+static void send_logo_part(int part)
+{
+	pk_begin(9);
+	pk_u8(part);
+	pk_bytes(logoImg + part * 1024, 1024);
+	CHECK(pk_send() == 9);
+}
+
+static void test_title(void)
+{
+	UiRequest rq[UI_MAX_REQ];
+	UiAction a;
+	uint32_t t = 300000;
+	static uint8_t ref[UI_BOT_W * UI_BOT_H * 3], eyeL[UI_TOP_W * UI_TOP_H * 3], eyeR[UI_TOP_W * UI_TOP_H * 3];
+	MI items[COUNT(titleMenu) + 1];
+	memcpy(items, titleMenu, sizeof(titleMenu));
+	// the splash arrives with rectangles the 3DS must ignore
+	items[COUNT(titleMenu)] = (MI){6, 3, 10, 10, 100, 20, 5, 5, 300, 30, 0, "Also try Terraria!"};
+	const int N = COUNT(titleMenu) + 1;
+
+	ui_set_mode(&ui, UI_MODE_WAITING);
+	ui_set_mode(&ui, UI_MODE_CONNECTED);
+	ui_tick(&ui, t);
+	send_state(0, 9, 0, 0, 0, 0, 0, 0, 0, NULL, 0);
+	CHECK(!ui_title_showing(&ui) && !ui.logoReady && ui.assetsId == 0);
+	CHECK(ui_requests(&ui, t, rq) == 0);                // no title screen: the logo is not asked for
+
+	// the same menu without the title flag and without a splash: the reference bottom screen
+	CHECK(send_menu(40, 50, 1, 480, 270, 240, "Minecraft", titleMenu, COUNT(titleMenu), 0, COUNT(titleMenu)) == 7);
+	CHECK(ui_menu_active(&ui) && !ui.menu.isTitle && !ui_title_showing(&ui));
+	ui_draw_bottom(&ui, ref);
+	CHECK(ui_requests(&ui, t += 20, rq) == 0);
+
+	// title flag (bit1) + splash item (kind 6)
+	CHECK(send_menu(41, 50, 3, 480, 270, 240, "Minecraft", items, N, 0, N) == 7);
+	CHECK(ui_menu_active(&ui) && ui.menu.isTitle && ui_title_showing(&ui) && ui_top_wants_stereo(&ui) && ui.menu.total == N);
+	{
+		const UiMenuItem *sp = &ui.menu.items[N - 1];
+		CHECK(sp->kind == UI_MI_SPLASH && strcmp(sp->label, "Also try Terraria!") == 0);
+		CHECK(sp->bw == 0 && sp->bh == 0 && sp->tw == 0 && sp->th == 0 && sp->flags == 0);
+	}
+	ui_draw_bottom(&ui, bot);
+	CHECK(memcmp(bot, ref, sizeof(ref)) == 0);          // the splash is not on the bottom screen
+	a = tap(8, 8);                                      // where its (ignored) rectangle would be
+	CHECK(a.type == UI_ACT_NONE);
+	a = tap(160, 62 + 18);                              // "Multiplayer" still works, item numbers unchanged
+	CHECK(a.type == UI_ACT_MENU_TAP && a.a == 1 && a.layout == 50);
+
+	// no logo yet: the word in the font; and the logo is requested now
+	shot("50_title_no_logo");
+	int n = ui_requests(&ui, t += 20, rq);
+	CHECK(n == 4 && rq[0].kind == UI_REQ_LOGO && rq[0].arg == 0 && rq[3].kind == UI_REQ_LOGO && rq[3].arg == 3);
+	build_logo();
+	int asked = 0, maxPart = -1;
+	answer(rq, n);
+	for (int polls = 0; polls < 200 && !ui.logoReady; polls++) {
+		n = ui_requests(&ui, t += 20, rq);
+		for (int i = 0; i < n; i++) {
+			CHECK(rq[i].kind == UI_REQ_LOGO && rq[i].arg < UI_LOGO_PARTS);
+			if (rq[i].arg > maxPart) maxPart = rq[i].arg;
+			asked++;
+		}
+		answer(rq, n);
+	}
+	printf("logo: %d more part requests, highest part %d\n", asked, maxPart);
+	CHECK(ui.logoReady && ui.logoAny && maxPart == UI_LOGO_PARTS - 1 && asked == UI_LOGO_PARTS - 4);
+	CHECK(memcmp(ui.logo, logoImg, sizeof(logoImg)) == 0);
+	CHECK(ui_requests(&ui, t += 400, rq) == 0);
+	pk_begin(9); pk_u8(32); pk_bytes(logoImg, 1024); CHECK(pk_send() == 0);   // bad part number
+
+	ui_tick(&ui, 300000 + 4 * 125);                     // pulse step 4 = largest
+	shot("51_title");
+	stereo_pair("51b_title_stereo_left_right_top");
+
+	// flat = the mono picture; in 3D the splash is nearest (+6 px), the logo in front (+3), the background behind
+	ui_draw_top(&ui, top);
+	ui_draw_top_eye(&ui, eyeL, -1, 0.0f);
+	CHECK(memcmp(eyeL, top, sizeof(eyeL)) == 0);
+	ui_draw_top_eye(&ui, eyeL, -1, 1.0f);
+	ui_draw_top_eye(&ui, eyeR, +1, 1.0f);
+	{
+		int m0 = 999, l0 = 999, r0 = 999, yellow = 0;
+		for (int y = 0; y < UI_TOP_H; y++)
+			for (int x = 0; x < UI_TOP_W; x++) {
+				const uint8_t *pm = top + (y * UI_TOP_W + x) * 3, *pl = eyeL + (y * UI_TOP_W + x) * 3, *pr = eyeR + (y * UI_TOP_W + x) * 3;
+				if (pm[0] == 255 && pm[1] == 255 && pm[2] == 0) { yellow++; if (x < m0) m0 = x; }
+				if (pl[0] == 255 && pl[1] == 255 && pl[2] == 0 && x < l0) l0 = x;
+				if (pr[0] == 255 && pr[1] == 255 && pr[2] == 0 && x < r0) r0 = x;
+			}
+		printf("splash: %d yellow pixels, left edge mono %d, left eye %d, right eye %d\n", yellow, m0, l0, r0);
+		CHECK(yellow > 200 && l0 == m0 + 6 && r0 == m0 - 6);
+		// the logo's top-left letter pixel: logo (20, 6) -> screen (8 + 30, 26 + 9)
+		int row = 26 + 9 + 1, lm = -1, ll = -1, lr = -1;
+		for (int x = 0; x < UI_TOP_W && (lm < 0 || ll < 0 || lr < 0); x++) {
+			if (lm < 0 && top[(row * UI_TOP_W + x) * 3] > 150) lm = x;
+			if (ll < 0 && eyeL[(row * UI_TOP_W + x) * 3] > 150) ll = x;
+			if (lr < 0 && eyeR[(row * UI_TOP_W + x) * 3] > 150) lr = x;
+		}
+		printf("logo left edge: mono %d, left eye %d, right eye %d\n", lm, ll, lr);
+		CHECK(lm == 38 && ll == lm + 3 && lr == lm - 3);
+	}
+
+	// the pulse is the only thing that moves: one redraw per step, 8 steps a second
+	ui.dirtyTop = 0;
+	ui_tick(&ui, 300000 + 4 * 125 + 60);
+	CHECK(!ui.dirtyTop);
+	ui_tick(&ui, 300000 + 5 * 125);
+	CHECK(ui.dirtyTop);
+	{
+		// and a redraw from the cache gives the same picture as a fresh one
+		ui_tick(&ui, 300000 + 4 * 125);
+		ui_draw_top(&ui, eyeL);
+		CHECK(memcmp(eyeL, top, sizeof(eyeL)) == 0);
+	}
+
+	// a long splash stays on the screen; at the smallest pulse step
+	items[N - 1].label = "This splash text is deliberately much too long to fit, really it is!";
+	CHECK(send_menu(42, 50, 3, 480, 270, 240, "Minecraft", items, N, 0, N) == 7);
+	ui_tick(&ui, 300000 + 8 * 125);
+	shot("52_title_long_splash");
+	// no splash at all
+	CHECK(send_menu(43, 50, 3, 480, 270, 240, "Minecraft", titleMenu, COUNT(titleMenu), 0, COUNT(titleMenu)) == 7);
+	CHECK(ui_title_showing(&ui));
+	ui_draw_top(&ui, top);
+	{
+		int yellow = 0;
+		for (int i = 0; i < UI_TOP_W * UI_TOP_H; i++) yellow += top[i * 3] == 255 && top[i * 3 + 1] == 255 && top[i * 3 + 2] == 0;
+		CHECK(yellow == 0);
+	}
+
+	// a logo with nothing in it: the font fallback again
+	{
+		static uint8_t keep[UI_LOGO_BYTES];
+		memcpy(keep, logoImg, sizeof(keep));
+		memset(logoImg, 0, sizeof(logoImg));
+		for (int part = 0; part < UI_LOGO_PARTS; part++) send_logo_part(part);
+		CHECK(ui.logoReady && !ui.logoAny && ui.dirtyTop);
+		ui_draw_top(&ui, eyeL);
+		memcpy(logoImg, keep, sizeof(keep));
+		for (int part = 0; part < UI_LOGO_PARTS; part++) send_logo_part(part);
+		CHECK(ui.logoAny);
+		ui_draw_top(&ui, eyeR);
+		CHECK(memcmp(eyeL, eyeR, sizeof(eyeL)) != 0 && memcmp(eyeR, top, sizeof(eyeR)) == 0);
+	}
+
+	// other menus keep the overview
+	CHECK(send_menu(44, 51, 1, 480, 270, 240, "Options", optionsMenu, COUNT(optionsMenu), 0, COUNT(optionsMenu)) == 7);
+	CHECK(ui_menu_active(&ui) && !ui_title_showing(&ui));
+	ui.dirtyTop = 0;
+	ui_tick(&ui, 300000 + 20 * 125);
+	CHECK(!ui.dirtyTop);                                // no pulse redraws outside the title screen
+	CHECK(send_menu(45, 51, 0, 480, 270, 0, "", optionsMenu, 0, 0, 0) == 7);
+	CHECK(!ui_menu_active(&ui));
+
+	// a new assets id drops the logo
+	CHECK(ui_set_assets(&ui, 0x10601060u) == 1 && !ui.logoReady && !ui.logoAny);
+	CHECK(ui_set_assets(&ui, 0) == 1);
+}
+
 // In a world with the test inventory, nothing picked up.
 static void enter_world(void)
 {
@@ -758,12 +1378,13 @@ static void test_skin_cache(void)
 	{
 		static const uint8_t h9[9] = {'3', 'D', 'S', 'H', 3, 0x01, 0x00, 0xED, 0x5E};
 		uint32_t id = 77;
-		CHECK(ui_parse_hello(h9, 9, &id) == 2 && id == ID1);
-		CHECK(ui_parse_hello(h9, 5, &id) == 2 && id == 0);
-		CHECK(ui_parse_hello(h9, 8, &id) == 2 && id == 0);     // cut short: no id
-		CHECK(ui_parse_hello(h9, 4, &id) == 1 && id == 0);     // legacy script
-		CHECK(ui_parse_hello(h9, 3, &id) == 0);
-		CHECK(ui_parse_hello((const uint8_t *)"3DSM\3\1\2\3\4", 9, &id) == 0);
+		uint16_t pcode;
+		CHECK(ui_parse_hello(h9, 9, &id, &pcode) == 2 && id == ID1);
+		CHECK(ui_parse_hello(h9, 5, &id, &pcode) == 2 && id == 0);
+		CHECK(ui_parse_hello(h9, 8, &id, &pcode) == 2 && id == 0);     // cut short: no id
+		CHECK(ui_parse_hello(h9, 4, &id, &pcode) == 1 && id == 0);     // legacy script
+		CHECK(ui_parse_hello(h9, 3, &id, &pcode) == 0);
+		CHECK(ui_parse_hello((const uint8_t *)"3DSM\3\1\2\3\4", 9, &id, &pcode) == 0);
 	}
 
 	// a 9-byte hello with an assets id: font, skin and icons are dropped
@@ -849,6 +1470,17 @@ static void test_skin_cache(void)
 	CHECK(send_menu(33, 42, 0, 480, 270, 0, "", optionsMenu, 0, 0, 0) == 7);
 	CHECK(!ui_menu_active(&ui));
 
+	// the chooser with the skin's buttons
+	ui_set_mode(&ui, UI_MODE_WAITING);
+	ui_disc_hello(&ui, ip4(192, 168, 1, 20), PORT_N, 0, 1, PAIR(4, 11, 2), t);
+	ui_disc_hello(&ui, ip4(192, 168, 1, 31), PORT_N, 0, 2, PAIR(1, 0, 10), t);
+	{
+		UiCand c;
+		CHECK(!ui_disc_tick(&ui, t + UI_DISC_WINDOW_MS, 0, &c) && ui.mode == UI_MODE_CHOOSER);
+	}
+	shot("37_skin_chooser");
+	ui_set_mode(&ui, UI_MODE_CONNECTED);
+
 	// ================= SD cache (a temp directory stands in for the card) =================
 	static uint8_t ref[UI_BOT_W * UI_BOT_H * 3], refTop[UI_TOP_W * UI_TOP_H * 3];
 	static uint8_t full[CACHE_REC_OFF + 32 * CACHE_REC_SIZE], bad[sizeof(full)];
@@ -920,6 +1552,12 @@ static void test_skin_cache(void)
 	size = read_file(path, full, sizeof(full));
 	CHECK(size == CACHE_REC_OFF + (COUNT(testIcons) + 1) * CACHE_REC_SIZE);
 
+	// the title logo is stored in the same file
+	build_logo();
+	for (int part = 0; part < UI_LOGO_PARTS; part++) send_logo_part(part);
+	CHECK(ui.logoReady && cache_dirty(&pc2, &ui) && cache_flush(&pc2, &ui) == 1 && pc2.flags == 15 && !cache_dirty(&pc2, &ui));
+	CHECK(read_file(path, full, sizeof(full)) == size);
+
 	// damaged files are rejected and deleted
 	for (int v = 0; v < 8; v++) {
 		long len = size;
@@ -930,14 +1568,14 @@ static void test_skin_cache(void)
 		case 1: len = CACHE_REC_OFF - 1; break;             // fixed part cut short
 		case 2: len = 10; break;
 		case 3: bad[0] = 'X'; break;                        // magic
-		case 4: bad[4] = 2; break;                          // format version
+		case 4: bad[4] = 1; break;                          // the older format (no logo)
 		case 5: bad[8] ^= 1; break;                         // some other id
-		case 6: bad[12] |= 8; break;                        // unknown flag
+		case 6: bad[12] |= 16; break;                        // unknown flag
 		default: bad[20] = 0xFF; bad[21] = 0x7F; break;     // absurd record count
 		}
 		write_file(path, bad, len);
 		cache_switch(&pc2, &ui, ID1, 0);
-		CHECK(!ui.fontReady && !ui.skinReady && !pc2.exists && !pak_exists(&pc2, ID1));
+		CHECK(!ui.fontReady && !ui.skinReady && !ui.logoReady && !pc2.exists && !pak_exists(&pc2, ID1));
 		enter_world();
 		n = ui_requests(&ui, t += 400, rq);
 		CHECK(n == 4 && rq[0].kind == UI_REQ_FONT);          // back to asking the PC
@@ -954,6 +1592,7 @@ static void test_skin_cache(void)
 	write_file(path, full, size);
 	cache_switch(&pc2, &ui, ID1, 0);
 	CHECK(pc2.exists && ui.fontReady && ui.skinReady && pc2.index[801] != 0);
+	CHECK(ui.logoReady && ui.logoAny && memcmp(ui.logo, logoImg, sizeof(logoImg)) == 0);   // logo back from the card
 
 	// LRU: eight files at most
 	for (uint32_t k = 1; k <= 7; k++) {
@@ -1010,7 +1649,7 @@ static void fuzz(void)
 {
 	// Malformed input must never crash or be accepted with a short length.
 	uint32_t seed = 12345;
-	static const int minLen[9] = {0, 5 + 1025, 5 + 768, 5 + 18, 5 + 3 + 520, 5 + 205, 5 + 1058, 5 + 15, 5 + 1025};
+	static const int minLen[10] = {0, 5 + 1025, 5 + 768, 5 + 18, 5 + 3 + 520, 5 + 205, 5 + 1058, 5 + 15, 5 + 1025, 5 + 1025};
 	int accepted = 0;
 	static PackCache fz;
 	char fzDir[300];
@@ -1029,7 +1668,9 @@ static void fuzz(void)
 		{
 			// hellos of every length, with and without an assets id
 			uint32_t id = 123;
-			int h = ui_parse_hello(pkt, len, &id);
+			uint16_t pcode = 5;
+			int h = ui_parse_hello(pkt, len, &id, &pcode);
+			CHECK(pcode == UI_PAIR_NONE || (h == 2 && len >= 11 && ui_pair_valid(pcode) && pcode == (pkt[9] | (pkt[10] << 8))));
 			CHECK(h >= 0 && h <= 2 && (h == 2 || id == 0) && (h != 0) == (len >= 4 && memcmp(pkt, "3DSH", 4) == 0));
 			if (h == 2) {
 				CHECK(id == (len >= 9 ? (uint32_t)pkt[5] | ((uint32_t)pkt[6] << 8) | ((uint32_t)pkt[7] << 16) | ((uint32_t)pkt[8] << 24) : 0u));
@@ -1039,7 +1680,7 @@ static void fuzz(void)
 		}
 		cache_tick(&fz, &ui, (uint32_t)i);
 		int t = ui_packet(&ui, pkt, len);
-		if (t) { accepted++; CHECK(t >= 1 && t <= 8 && len >= minLen[t]); }
+		if (t) { accepted++; CHECK(t >= 1 && t <= 9 && len >= minLen[t]); }
 		if ((i % 5000) == 0) {
 			UiRequest rq[UI_MAX_REQ];
 			UiAction a;
@@ -1050,7 +1691,7 @@ static void fuzz(void)
 		}
 	}
 	// truncated versions of every valid type
-	for (int t = 1; t <= 8; t++) {
+	for (int t = 1; t <= 9; t++) {
 		memset(pkt, 0, sizeof(pkt));
 		memcpy(pkt, "3DSM", 4);
 		pkt[4] = (uint8_t)t;
@@ -1298,7 +1939,8 @@ int main(int argc, char **argv)
 	ui_button_rect(UI_BTN_PICK, &bx, &by, &bw, &bh);
 	ui_touch(&ui, 1, bx + 10, by + 10, &a);
 	CHECK(ui.soft == UI_SOFT_PICK && a.type == UI_ACT_NONE);
-	shot("04d_pick_block_held");
+	shot("04d_perspective_held");
+	CHECK(ui_soft_pending(&ui));
 	ui_touch(&ui, 1, bx + 10, by - 60, &a);            // slid off
 	CHECK(ui.soft == 0);
 	ui_touch(&ui, 0, 0, 0, &a);
@@ -1307,6 +1949,7 @@ int main(int argc, char **argv)
 	CHECK(ui.soft == UI_SOFT_SWAP);
 	ui_touch(&ui, 0, 0, 0, &a);
 	CHECK(ui.soft == 0);
+	finish_soft_tap();
 
 	// battery saver: soft bit2, no requests, the wake tap is swallowed
 	ui_button_rect(UI_BTN_SAVER, &bx, &by, &bw, &bh);
@@ -1323,6 +1966,8 @@ int main(int argc, char **argv)
 		CHECK(x0 >= px && y0 >= py && x1 < px + pw && y1 < py + ph);
 		CHECK(!ui_diff_rect(bot, bot, UI_BOT_W, UI_BOT_H, &x0, &y0, &x1, &y1));
 		ui_touch(&ui, 0, 0, 0, &a);
+		finish_soft_tap();
+		ui_tick(&ui, 0);
 	}
 	tap(bx + 5, by + 5);
 	CHECK(ui.saver && ui.soft == UI_SOFT_SAVER);
@@ -1347,6 +1992,8 @@ int main(int argc, char **argv)
 	send_state(3, 8, PLAYER_X + 0.5, PLAYER_Z - 0.25, 64, 40, 15, 13, 2, others, 3);
 	ui_draw_top(&ui, top); write_bmp("08_after_epoch_change_top", top, UI_TOP_W, UI_TOP_H);
 
+	test_drag();
+
 	// PC gone -> waiting, per-connection state cleared, assets kept
 	ui_set_mode(&ui, UI_MODE_WAITING);
 	CHECK(ui.soft == 0 && !ui.saver && ui.selSlot == -1 && !ui.haveState && ui.fontReady && ui.havePalette);
@@ -1355,7 +2002,9 @@ int main(int argc, char **argv)
 	CHECK(ui_requests(&ui, 9000, rq) == 0);            // nothing re-requested
 
 	memcpy(fontBits, font, 2048);
+	test_pairing();
 	test_menus();
+	test_title();
 	test_skin_cache();
 	fuzz();
 	ui_free(&ui);

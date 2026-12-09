@@ -16,7 +16,7 @@ import net.minecraft.world.item.Item;
  * id") that lets the 3DS recognise a pack combination it already has on SD.
  */
 final class Assets {
-	private static final int FORMAT = 1; // bump when icons, font or skin are built differently
+	private static final int FORMAT = 2; // bump when icons, font or skin are built differently
 	private static final String[] SAMPLES = {"item/diamond_sword", "item/apple", "item/iron_pickaxe", "item/bread",
 			"block/stone", "block/oak_planks", "block/dirt", "block/cobblestone"};
 
@@ -25,6 +25,7 @@ final class Assets {
 	private boolean reloaded = true, ready, fontUsable;
 	private byte[] font = new byte[2048];
 	private byte[] skin = new byte[Skin.WIDTH * Skin.HEIGHT * 4];
+	private byte[] logo = new byte[Logo.WIDTH * Logo.HEIGHT * 2];
 	private int id;
 
 	byte[] font() {
@@ -33,6 +34,10 @@ final class Assets {
 
 	byte[] skin() {
 		return skin;
+	}
+
+	byte[] logo() {
+		return logo;
 	}
 
 	int id() {
@@ -67,6 +72,7 @@ final class Assets {
 		fontUsable = false;
 		for (byte b : font) if (b != 0) fontUsable = true;
 		skin = Skin.build(mc);
+		logo = Logo.build(mc);
 
 		CRC32 crc = new CRC32();
 		crc.update(String.join("\n", selected).getBytes(StandardCharsets.UTF_8));
@@ -88,6 +94,7 @@ final class Assets {
 		}
 		crc.update(font);
 		crc.update(skin);
+		crc.update(logo);
 		int value = (int) crc.getValue();
 		id = value == 0 ? 1 : value;
 		return true;

@@ -17,6 +17,7 @@ state is resent periodically and missing assets are re-requested.
 | 4 | `3DSH` |
 | 1 | protocol version (3). Absent (4-byte packet) = legacy keyboard/mouse script: input only, no UI data will follow |
 | 4 | assets id (u32, never 0): fingerprint of everything the 3DS caches: the resource packs in use and their load order, the font and GUI textures, the language, the game version and the item list. Absent = 0 = unknown |
+| 2 | pair code (u16): the three coloured shapes that identify this game. Symbol i (0-2, left to right) is bits 4i..4i+3, value 0-11 = shape * 4 + colour; colour 0 red, 1 green, 2 blue, 3 yellow; shape 0 circle, 1 square, 2 triangle; the top 4 bits are 0. Absent (9-byte hello) or any symbol above 11 = no code |
 
 Sent once a second, first as a LAN broadcast (so the 3DS IP never has to be
 typed), then unicast once a 3DS has answered. The 3DS treats the sender as
@@ -83,7 +84,7 @@ row first), 36 boots, 37 leggings, 38 chestplate, 39 helmet, 40 off hand.
 | --- | --- |
 | 2 | rev (u16): changes whenever anything in the menu changes |
 | 2 | layout (u16): changes only when the set of items changes (new screen, items added, removed or moved). Echoed in menu actions |
-| 1 | flags: bit0 = a menu is open. If clear, total is 0 and the 3DS leaves menu mode |
+| 1 | flags: bit0 = a menu is open. If clear, total is 0 and the 3DS leaves menu mode; bit1 = this is the title screen: the top screen shows the logo (type 9) and the splash instead of the overview |
 | 1 | total number of items in the menu (0-96) |
 | 1 | index of the first item in this packet |
 | 1 | number of items in this packet |
@@ -98,7 +99,7 @@ the 3DS switches to a new rev once it holds all `total` items of it.
 Each item:
 | bytes | field |
 | --- | --- |
-| 1 | kind: 1 = button, 2 = slider, 3 = text box, 4 = label (plain text, not tappable), 5 = list row (a world, a server...) |
+| 1 | kind: 1 = button, 2 = slider, 3 = text box, 4 = label (plain text, not tappable), 5 = list row (a world, a server...), 6 = splash text of the title screen (label only, all rects 0, top screen only, never tappable) |
 | 1 | flags: bit0 = active (tappable), bit1 = focused (controller cursor), bit2 = selected (list row), bit3 = not visible on the PC right now (scrolled out of its list): leave it off the top-screen overview |
 | 2+2+2+2 | top rect: x, y (i16), w, h (u16) in Minecraft GUI units: where the widget really is on the PC screen. Used for the top-screen overview |
 | 2+2+2+2 | bottom rect: x, y, w, h (u16) in pixels on the bottom canvas: a touch-sized re-layout made by the mod |
@@ -134,6 +135,15 @@ resource packs, already scaled to vanilla pixel size, with fixed cells:
 A cell whose pixels are all alpha 0 means "the pack has no such texture": the
 3DS draws its built-in version of that element.
 
+**type 9 - LOGO** (reply to a logo request: the title-screen logo of the resource packs in use)
+| bytes | field |
+| --- | --- |
+| 1 | part, 0-31 |
+| 1024 | 2 rows x 256 pixels x u16: rows part*2 and part*2+1; bits 0-4 red, 5-9 green, 10-14 blue, bit 15 = opaque |
+
+One 256x64 image: the "MINECRAFT" logo with the edition strip under it, laid
+out as on the PC title screen. Cached on SD with the font, skin and icons.
+
 ## 3DS -> PC
 
 ### Input `3DSP` (on change, plus a heartbeat: every 150 ms while anything is held or moving, every 250 ms when idle)
@@ -144,7 +154,7 @@ A cell whose pixels are all alpha 0 means "the pack has no such texture": the
 | 2+2 | circle pad x, y (s16, about +-156, up = positive y) |
 | 2+2 | C-stick x, y (s16, about +-146, up = positive y) |
 | 2+2 | touch x, y (u16, 320x240; only meaningful while KEY_TOUCH is set) |
-| 1 | soft buttons held on the touch UI: bit0 = left stick click ("Pick block" by default), bit1 = right stick click ("Swap hands" by default); bit2 = battery saver: the 3DS screens are off, so the PC sends no STATE / CHUNKS / INVENTORY until the bit clears (then it resends everything); bit3 = the system keyboard is open: the 3DS cannot send or receive until it closes, so the PC keeps the link alive without input for up to 120 s |
+| 1 | soft buttons held on the touch UI: bit0 = left stick click ("Perspective" by default), bit1 = right stick click ("Swap hands" by default); bit2 = battery saver: the 3DS screens are off, so the PC sends no STATE / CHUNKS / INVENTORY until the bit clears (then it resends everything); bit3 = the system keyboard is open: the 3DS cannot send or receive until it closes, so the PC keeps the link alive without input for up to 120 s |
 | 1 | battery: bits 0-2 = level 0-5, bit 7 = charging; 0xFF = unknown. A battery change alone does not trigger a send; it rides on the heartbeat |
 
 22 bytes. Receivers must accept >= 20 (older forms lack the soft and/or battery bytes).
@@ -158,12 +168,18 @@ an all-zero input packet three times, so nothing stays held.
 | bytes | field |
 | --- | --- |
 | 4 | `3DSR` |
-| 1 | kind: 1 = font part, 2 = palette, 6 = icon, 8 = skin part |
-| 2 | argument (u16): font part number / unused / item id / skin part number |
+| 1 | kind: 1 = font part, 2 = palette, 6 = icon, 8 = skin part, 9 = logo part |
+| 2 | argument (u16): font part number / unused / item id / skin part number / logo part number |
 
 The mod does not answer asset requests while resource packs are loading, nor a
 font request when the pack's font sheet is unreadable (the 3DS keeps its
 built-in font).
+
+### Identify `3DSI` (4 bytes, just the magic)
+
+Sent every 500 ms to every game listed in the 3DS's chooser while that chooser
+is on screen. A game that receives it (from port 8889) draws its three pairing
+symbols on the Minecraft screen for the next 2 s.
 
 ### Action `3DSA` (each action is sent 3 times, at 0, 30 and 150 ms, one action at a time; the PC ignores a seq it has seen among the last 4 within one second)
 | bytes | field |
@@ -180,6 +196,7 @@ Actions 4 and 5 (menu) carry more:
 | --- | --- | --- | --- |
 | 4 = tap menu item | item index | where across the item, 0-255 (a slider moves there) | layout (u16) |
 | 5 = set the text of a text box | item index | text length (0-64) | layout (u16), then the text (UTF-8) |
+| 6 = say this in chat | 0 | text length (1-120) | u16 0, then the text (UTF-8). Sent from the "Chat" button on the game screen after the 3DS keyboard closes with OK. A line starting with `/` is run as a command |
 
 The PC ignores a menu action whose layout is not the current one. Tapping a
 list row selects it; tapping the selected row opens it (joins the world or
@@ -199,3 +216,20 @@ replaced, without asking. When the assets id in the hello changes (the player
 switched packs), the 3DS drops the font, skin and icons it holds in memory,
 switches to the file for the new id, and requests whatever that file lacks.
 With assets id 0 nothing is stored.
+
+## Pairing when several games are on the network
+
+A game that has no 3DS broadcasts its hello once a second; a game that has one
+sends its hellos to that 3DS only, so it is invisible to other consoles. A 3DS
+without a PC collects hellos for 1.2 s after the first one:
+
+- one game seen: it connects, without asking;
+- several seen, and exactly one carries the pair code this 3DS chose last time
+  (kept in `sdmc:/3ds/controlcraft3ds/pair.bin`): it connects to that one,
+  unless L + R are held;
+- otherwise it shows a chooser with each game's symbols and sends `3DSI` to
+  all of them until the player taps one.
+
+Until a game is chosen the 3DS sends it nothing but `3DSI`: the first input
+packet is what makes a game take a 3DS as its own. The mod makes its code up
+once and stores it as `pair` in `config/threedspad.properties`.

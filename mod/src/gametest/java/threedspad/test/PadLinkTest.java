@@ -66,7 +66,9 @@ public class PadLinkTest implements FabricClientGameTest {
 						Controlify.instance().getCurrentController().map(e -> e == controller()).orElse(false)));
 				report.add("glyph map loaded for type: " + context.computeOnClient(c ->
 						Controlify.instance().inputFontMapper().getMappings(ControlifyBridge.TYPE).namespace()));
-				for (String bind : new String[] {"attack", "use", "jump", "sneak", "sprint", "next_slot", "gui_press"}) {
+				for (String bind : new String[] {"attack", "use", "jump", "sneak", "sprint", "next_slot", "prev_slot", "drop", "inventory",
+						"change_perspective", "pick_block", "swap_hands", "open_chat", "radial_menu", "pause", "gui_press", "gui_back",
+						"inv_select", "drop_inventory", "vmouse_lclick"}) {
 					report.add("bind " + bind + " -> " + context.computeOnClient(c -> {
 						var binding = controller().input().orElseThrow()
 								.getBinding(Identifier.fromNamespaceAndPath("controlify", bind));
@@ -142,6 +144,8 @@ public class PadLinkTest implements FabricClientGameTest {
 					.orElseThrow().rawStateNow().isButtonDown(Identifier.fromNamespaceAndPath("controlify", "button/east"))));
 			pad.setInput(0, 0, 0, 0, 0, 0);
 			context.waitTicks(10);
+			pad.chat("Hello from the 3DS");
+			context.waitTicks(20);
 			context.takeScreenshot("threedspad-ingame");
 
 			// --- battery saver: screens off on the 3DS, so the PC must go quiet ---
@@ -179,7 +183,16 @@ public class PadLinkTest implements FabricClientGameTest {
 	private void menuChecks(FakePad pad, Path out) throws IOException {
 		check("mod found the 3DS (hello received)", await(() -> pad.helloCount > 0, 400));
 		report.add("hello length " + pad.helloLength + ", assets id " + Integer.toHexString(pad.assetsId));
-		check("hello carries an assets id", pad.helloLength == 9 && pad.assetsId != 0);
+		check("hello carries an assets id", pad.helloLength == 11 && pad.assetsId != 0);
+		check("hello carries a valid pairing code", threedspad.Pairing.valid(pad.pairCode)
+				&& pad.pairCode == threedspad.ThreeDSPadClient.link().pairCode()
+				&& threedspad.Pairing.parse(threedspad.Pairing.describe(pad.pairCode)) == pad.pairCode);
+		report.add("pairing code: " + threedspad.Pairing.describe(pad.pairCode));
+		check("no pairing overlay before a 3DS asks", !threedspad.ThreeDSPadClient.link().identifyRequested());
+		pad.identify();
+		check("3DS identify request shows the pairing symbols", await(() -> threedspad.ThreeDSPadClient.link().identifyRequested(), 40));
+		context.waitTicks(10);
+		context.takeScreenshot("pairing-overlay");
 
 		for (int part = 0; part < 48; part++) {
 			pad.request(8, part);
@@ -189,6 +202,15 @@ public class PadLinkTest implements FabricClientGameTest {
 		writeSkin(pad, out.resolve("skin.png"));
 
 		check("title screen is mirrored", await(() -> find(pad, 1, "Singleplayer") >= 0 && find(pad, 1, "Multiplayer") >= 0, 400));
+		check("title screen is flagged and carries the splash", await(() -> pad.menu != null && pad.menu.titleScreen
+				&& java.util.Arrays.stream(pad.menu.items).anyMatch(i -> i.kind == 6 && !i.label.isBlank()), 100));
+		for (FakePad.MenuItem i : pad.menu.items) if (i.kind == 6) report.add("splash: " + i.label);
+		for (int part = 0; part < 32; part++) {
+			pad.request(9, part);
+			if (part % 6 == 5) context.waitTicks(2);
+		}
+		check("logo delivered", await(() -> java.util.Arrays.stream(pad.logoParts).allMatch(java.util.Objects::nonNull), 100));
+		writeLogo(pad, out.resolve("logo.png"));
 		describe(pad);
 		check("title is Minecraft", pad.menu != null && pad.menu.title.equals("Minecraft"));
 		context.waitTicks(20);
@@ -285,6 +307,24 @@ public class PadLinkTest implements FabricClientGameTest {
 			report.add(String.format("   kind %d flags %2d  pc %4d,%4d %3dx%-3d  3ds %3d,%4d %3dx%-2d  v%3d  %s", item.kind, item.flags,
 					item.x, item.y, item.w, item.h, item.bx, item.by, item.bw, item.bh, item.value, item.label.replace("\n", " | ")));
 		}
+	}
+
+	private void writeLogo(FakePad pad, Path file) throws IOException {
+		java.awt.image.BufferedImage image = new java.awt.image.BufferedImage(256, 64, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+		int opaque = 0;
+		for (int y = 0; y < 64; y++) {
+			byte[] part = pad.logoParts[y / 2];
+			if (part == null) continue;
+			for (int x = 0; x < 256; x++) {
+				int at = 1 + ((y & 1) * 256 + x) * 2;
+				int v = (part[at] & 0xFF) | (part[at + 1] & 0xFF) << 8;
+				if ((v & 0x8000) == 0) continue;
+				opaque++;
+				image.setRGB(x, y, 0xFF000000 | (v & 31) << 19 | ((v >> 5) & 31) << 11 | ((v >> 10) & 31) << 3);
+			}
+		}
+		javax.imageio.ImageIO.write(image, "png", file.toFile());
+		check("logo has a picture in it", opaque > 1000);
 	}
 
 	private static void writeSkin(FakePad pad, Path file) throws IOException {

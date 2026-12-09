@@ -30,18 +30,52 @@ void cache_init(PackCache *c, const char *dir)
 	snprintf(c->dir, sizeof(c->dir), "%s", dir ? dir : "");
 }
 
-// mkdir -p for c->dir (errors are found out when the file cannot be opened).
-static void make_dirs(const PackCache *c)
+// mkdir -p (errors are found out when the file cannot be opened).
+static void make_dirs(const char *dir)
 {
-	char path[sizeof(c->dir)];
-	size_t n = strlen(c->dir);
+	char path[160];
+	size_t n = strlen(dir);
+	if (n >= sizeof(path)) return;
 	for (size_t i = 1; i <= n; i++) {
-		if (c->dir[i] != '/' && c->dir[i] != 0) continue;
-		if (c->dir[i - 1] == ':' || c->dir[i - 1] == '/') continue;   // "sdmc:/", "C:/"
-		memcpy(path, c->dir, i);
+		if (dir[i] != '/' && dir[i] != 0) continue;
+		if (dir[i - 1] == ':' || dir[i - 1] == '/') continue;   // "sdmc:/", "C:/"
+		memcpy(path, dir, i);
 		path[i] = 0;
 		mkdir(path, 0777);
 	}
+}
+
+// ---- remembered pair code: "CCPR" + u16, 6 bytes ----
+uint16_t pair_load(const char *path)
+{
+	uint8_t b[6];
+	uint16_t code = UI_PAIR_NONE;
+	FILE *f = fopen(path, "rb");
+	if (!f) return code;
+	if (fread(b, 1, sizeof(b), f) == sizeof(b) && memcmp(b, "CCPR", 4) == 0) {
+		code = (uint16_t)(b[4] | (b[5] << 8));
+		if (!ui_pair_valid(code)) code = UI_PAIR_NONE;
+	}
+	fclose(f);
+	return code;
+}
+
+int pair_save(const char *path, uint16_t code)
+{
+	uint8_t b[6] = {'C', 'C', 'P', 'R', (uint8_t)code, (uint8_t)(code >> 8)};
+	char dir[160];
+	const char *slash = strrchr(path, '/');
+	if (slash && (size_t)(slash - path) < sizeof(dir)) {
+		memcpy(dir, path, (size_t)(slash - path));
+		dir[slash - path] = 0;
+		make_dirs(dir);
+	}
+	FILE *f = fopen(path, "wb");
+	if (!f) return 0;
+	int ok = fwrite(b, 1, sizeof(b), f) == sizeof(b);
+	if (fclose(f) != 0) ok = 0;
+	if (!ok) remove(path);
+	return ok;
 }
 
 typedef struct {
@@ -74,7 +108,7 @@ static int header_read(FILE *f, uint32_t wantId, PakHeader *ph)
 	ph->useCounter = get32(h + 16);
 	ph->count = get32(h + 20);
 	if (ph->id != wantId || ph->id == 0) return 0;
-	if (ph->flags & ~(CACHE_F_FONT | CACHE_F_PALETTE | CACHE_F_SKIN)) return 0;
+	if (ph->flags & ~(CACHE_F_FONT | CACHE_F_PALETTE | CACHE_F_SKIN | CACHE_F_LOGO)) return 0;
 	if (ph->count >= UI_MAX_ICONS) return 0;
 	if (size < (long)CACHE_REC_OFF + (long)ph->count * CACHE_REC_SIZE) return 0;
 	return 1;
@@ -205,6 +239,11 @@ void cache_switch(PackCache *c, UiState *ui, uint32_t id, uint32_t nowMs)
 			ui_install_skin(ui, skin);
 			c->flags |= CACHE_F_SKIN;
 		}
+		// (the skin buffer is big enough for the logo and no longer needed)
+		if ((ph.flags & CACHE_F_LOGO) && read_at(f, CACHE_LOGO_OFF, skin, UI_LOGO_BYTES)) {
+			ui_install_logo(ui, skin);
+			c->flags |= CACHE_F_LOGO;
+		}
 		c->count = (uint16_t)ph.count;
 		c->exists = 1;
 	}
@@ -240,6 +279,7 @@ int cache_dirty(const PackCache *c, const UiState *ui)
 	if (ui->fontReady && !(c->flags & CACHE_F_FONT)) return 1;
 	if (ui->havePalette && !(c->flags & CACHE_F_PALETTE)) return 1;
 	if (ui->skinReady && !(c->flags & CACHE_F_SKIN)) return 1;
+	if (ui->logoReady && !(c->flags & CACHE_F_LOGO)) return 1;
 	if (c->count >= UI_MAX_ICONS - 1) return 0;   // icon table full: nothing more can be stored
 	for (int i = 1; i < UI_MAX_ICONS; i++)
 		if (ui->icons[i] && ui->icons[i]->have && !c->index[i]) return 1;
@@ -253,7 +293,7 @@ static int create_file(PackCache *c, const char *path)
 	char victim[sizeof(c->dir) + 16];
 	int count;
 	uint32_t maxCounter, lru;
-	make_dirs(c);
+	make_dirs(c->dir);
 	for (int guard = 0; guard < 64; guard++) {
 		scan_dir(c, c->id, &count, &maxCounter, &lru);
 		if (count < CACHE_MAX_FILES || !lru) break;
@@ -311,6 +351,10 @@ int cache_flush(PackCache *c, const UiState *ui)
 	if (ok && ui->skinReady && !(flags & CACHE_F_SKIN)) {
 		ok = write_at(f, CACHE_SKIN_OFF, ui->skin, UI_SKIN_BYTES);
 		flags |= CACHE_F_SKIN; written++;
+	}
+	if (ok && ui->logoReady && !(flags & CACHE_F_LOGO)) {
+		ok = write_at(f, CACHE_LOGO_OFF, ui->logo, UI_LOGO_BYTES);
+		flags |= CACHE_F_LOGO; written++;
 	}
 	for (int i = 1; ok && i < UI_MAX_ICONS; i++) {
 		const UiIcon *ic = ui->icons[i];

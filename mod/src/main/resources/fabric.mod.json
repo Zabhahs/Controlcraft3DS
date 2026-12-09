@@ -5,7 +5,13 @@
 	"name": "Controlcraft3DS",
 	"description": "Use a New Nintendo 3DS as a Controlify controller over Wi-Fi, with a live map and inventory on its screens.",
 	"authors": ["Controlcraft3DS contributors"],
+	"contact": {
+		"homepage": "https://github.com/Zabhahs/Controlcraft3DS",
+		"sources": "https://github.com/Zabhahs/Controlcraft3DS",
+		"issues": "https://github.com/Zabhahs/Controlcraft3DS/issues"
+	},
 	"license": "MIT",
+	"icon": "assets/threedspad/icon.png",
 	"environment": "client",
 	"entrypoints": {
 		"client": ["threedspad.ThreeDSPadClient"],

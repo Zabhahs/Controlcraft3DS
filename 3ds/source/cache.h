@@ -20,20 +20,24 @@
 //   64     font     2048 bytes   (valid if flags bit0)
 //   2112   palette   768 bytes   (valid if flags bit1)
 //   2880   skin    49152 bytes   (valid if flags bit2)
-//   52032  icon index: 4096 x u16, record number + 1 for each item id, 0 = none
-//   60224  icon records, appended: 1024 bytes RGBA + 32 bytes name each
+//   52032  logo    32768 bytes   (valid if flags bit3)
+//   84800  icon index: 4096 x u16, record number + 1 for each item id, 0 = none
+//   92992  icon records, appended: 1024 bytes RGBA + 32 bytes name each
+// Version 1 had no logo; such files fail the version check and are replaced.
 // Data is always written before the header/index entry that declares it.
-#define CACHE_VERSION    1
+#define CACHE_VERSION    2
 #define CACHE_HDR_SIZE   64
 #define CACHE_FONT_OFF   64
 #define CACHE_PAL_OFF    2112
 #define CACHE_SKIN_OFF   2880
-#define CACHE_INDEX_OFF  52032
-#define CACHE_REC_OFF    60224
+#define CACHE_LOGO_OFF   52032
+#define CACHE_INDEX_OFF  84800
+#define CACHE_REC_OFF    92992
 #define CACHE_REC_SIZE   1056
 #define CACHE_F_FONT     1u
 #define CACHE_F_PALETTE  2u
 #define CACHE_F_SKIN     4u
+#define CACHE_F_LOGO     8u
 
 typedef struct {
 	char     dir[128];
@@ -62,5 +66,10 @@ int  cache_flush(PackCache *c, const UiState *ui);
 void cache_tick(PackCache *c, const UiState *ui, uint32_t nowMs);
 // Builds "<dir>/<id as 8 hex digits>.pak".
 void cache_path(const PackCache *c, uint32_t id, char *out, size_t outSize);
+
+// The pair code the user last picked in the chooser (a 6-byte file).
+// pair_load: UI_PAIR_NONE if there is no (valid) file. pair_save: 1 if written.
+uint16_t pair_load(const char *path);
+int      pair_save(const char *path, uint16_t code);
 
 #endif

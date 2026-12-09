@@ -31,12 +31,13 @@
 #define UI_HOTBAR_Y    161
 #define UI_BTN_Y       206
 #define UI_BTN_H       30
-// button x / width: Pick block 4/74, Swap hands 82/78, Drop 164/56, Battery saver 224/92
-#define UI_BTN_COUNT   4
+// button x / width: Perspective 2/68, Swap hands 73/66, Drop 142/44, Chat 189/44, Battery saver 236/82
+#define UI_BTN_COUNT   5
 
-enum { UI_BTN_PICK = 0, UI_BTN_SWAP = 1, UI_BTN_DROP = 2, UI_BTN_SAVER = 3 };
+// UI_BTN_PICK is the "Perspective" button (soft bit0, the left stick click)
+enum { UI_BTN_PICK = 0, UI_BTN_SWAP = 1, UI_BTN_DROP = 2, UI_BTN_CHAT = 3, UI_BTN_SAVER = 4 };
 
-#define UI_SOFT_PICK 0x01   // protocol soft-button bit0 ("Pick block", left stick click)
+#define UI_SOFT_PICK 0x01   // protocol soft-button bit0 ("Perspective", left stick click)
 #define UI_SOFT_SWAP 0x02   // protocol soft-button bit1 ("Swap hands", right stick click)
 #define UI_SOFT_SAVER 0x04  // protocol soft-button bit2: battery saver on, PC must stop sending UI data
 #define UI_SOFT_KEYBOARD 0x08 // protocol soft-button bit3: system keyboard open (set by main.c)
@@ -50,17 +51,25 @@ enum { UI_BTN_PICK = 0, UI_BTN_SWAP = 1, UI_BTN_DROP = 2, UI_BTN_SAVER = 3 };
 #define UI_REQ_RETRY_MS 300
 #define UI_MAX_PACKET   1100
 
-enum { UI_MODE_ERROR = 0, UI_MODE_WAITING, UI_MODE_LEGACY, UI_MODE_CONNECTED };
+enum { UI_MODE_ERROR = 0, UI_MODE_WAITING, UI_MODE_LEGACY, UI_MODE_CONNECTED, UI_MODE_CHOOSER };
 
 // STATE flags
 #define UI_FLAG_IN_WORLD 0x01
 #define UI_FLAG_INV_OK   0x02
 
 // Action types (3DSA)
-enum { UI_ACT_NONE = 0, UI_ACT_SWAP = 1, UI_ACT_SELECT = 2, UI_ACT_DROP = 3, UI_ACT_MENU_TAP = 4, UI_ACT_MENU_TEXT = 5 };
+enum { UI_ACT_NONE = 0, UI_ACT_SWAP = 1, UI_ACT_SELECT = 2, UI_ACT_DROP = 3, UI_ACT_MENU_TAP = 4, UI_ACT_MENU_TEXT = 5, UI_ACT_CHAT = 6 };
 
 // Request kinds (3DSR)
-enum { UI_REQ_FONT = 1, UI_REQ_PALETTE = 2, UI_REQ_ICON = 6, UI_REQ_SKIN = 8 };
+enum { UI_REQ_FONT = 1, UI_REQ_PALETTE = 2, UI_REQ_ICON = 6, UI_REQ_SKIN = 8, UI_REQ_LOGO = 9 };
+
+// ---- title logo (3DSM type 9): 256x64, u16 LE per pixel: bits 0-4 R, 5-9 G,
+// 10-14 B, bit 15 opaque. 32 parts of 2 rows (1024 bytes) each. ----
+#define UI_LOGO_W 256
+#define UI_LOGO_H 64
+#define UI_LOGO_PARTS 32
+#define UI_LOGO_BYTES (UI_LOGO_W * UI_LOGO_H * 2)
+#define UI_SOFT_HOLD_MS 250         // a tap on Perspective / Swap hands is reported at least this long
 
 // ---- skin (3DSM type 8): 128x96 RGBA atlas of the resource pack GUI textures ----
 #define UI_SKIN_W     128
@@ -83,6 +92,23 @@ typedef int (*UiIconLoader)(void *ctx, int id, uint8_t *rgba, char *name32);
 typedef struct { uint8_t type, a, b; uint16_t layout; } UiAction;
 typedef struct { uint8_t kind; uint16_t arg; } UiRequest;
 
+// ---- pairing: which Minecraft, when several PCs on the network run the mod ----
+// A pair code is three symbols, symbol i (0 = left) in bits 4i..4i+3, each
+// 0-11 = shape * 4 + colour (shape 0 circle, 1 square, 2 triangle; colour
+// 0 red, 1 green, 2 blue, 3 yellow). Anything else is "no code".
+#define UI_PAIR_NONE       0xFFFF
+#define UI_MAX_CAND        6
+#define UI_DISC_WINDOW_MS  1200     // collect hellos this long before deciding
+#define UI_CAND_EXPIRE_MS  2500     // a PC not heard for this long is forgotten
+typedef struct {
+	uint8_t  used, legacy;          // legacy = 4-byte hello (keyboard/mouse script)
+	uint16_t port;                  // as received (network byte order); opaque here
+	uint32_t ip;                    // as received: its bytes in memory are a, b, c, d
+	uint16_t code;                  // pair code, UI_PAIR_NONE if the PC sent none
+	uint32_t assets;
+	uint32_t seen;                  // ms
+} UiCand;
+
 // ---- menu mode (3DSM type 7) ----
 #define UI_MENU_MAX_ITEMS 96
 #define UI_MENU_LABEL     80
@@ -91,8 +117,11 @@ typedef struct { uint8_t kind; uint16_t arg; } UiRequest;
 #define UI_MENU_DRAG_PX   6         // stylus travel that turns a press into a drag
 #define UI_MENU_SLIDER_MS 100       // min interval between slider drag actions
 #define UI_KB_MAX_TEXT    64        // bytes of text in action 5
+#define UI_CHAT_MAX_TEXT  120       // bytes of text in action 6 (chat line or /command)
 
-enum { UI_MI_BUTTON = 1, UI_MI_SLIDER = 2, UI_MI_TEXTBOX = 3, UI_MI_LABEL = 4, UI_MI_LISTROW = 5 };
+// UI_MI_SPLASH: the title screen's splash text; no rectangles, shown on the top screen only
+enum { UI_MI_BUTTON = 1, UI_MI_SLIDER = 2, UI_MI_TEXTBOX = 3, UI_MI_LABEL = 4, UI_MI_LISTROW = 5, UI_MI_SPLASH = 6 };
+#define UI_INV_DRAG_PX  6           // stylus travel that turns a slot press into a drag
 #define UI_MIF_ACTIVE   0x01
 #define UI_MIF_FOCUSED  0x02
 #define UI_MIF_SELECTED 0x04
@@ -109,6 +138,7 @@ typedef struct {
 typedef struct {
 	uint16_t rev, layout, guiW, guiH, canvasH;
 	uint8_t  total;
+	uint8_t  isTitle;               // MENU flags bit1: this is Minecraft's title screen
 	char     title[UI_MENU_TITLE + 1];
 	UiMenuItem items[UI_MENU_MAX_ITEMS];
 } UiMenu;
@@ -167,6 +197,34 @@ typedef struct {
 	uint8_t  skinCell[UI_SK_COUNT]; // 1 = the pack has this cell (some alpha != 0)
 	UiIconLoader iconLoader;
 	void    *iconLoaderCtx;
+
+	// title logo
+	uint8_t  logo[UI_LOGO_BYTES];   // as received (little-endian u16 pixels)
+	uint8_t  logoParts[UI_LOGO_PARTS];
+	uint8_t  logoReady;             // all parts held
+	uint8_t  logoAny;               // ... and at least one opaque pixel
+	uint32_t titleGen;              // changes whenever the title screen's still part would look different
+	uint8_t  titlePhase;            // splash pulse step, 0-7
+
+	// inventory drag and drop
+	int8_t   pressSlot;             // slot the stylus went down on, -1 = none
+	uint8_t  dragging;              // ... and it has moved far enough to be a drag
+	int16_t  pressX, pressY, dragX, dragY;
+
+	// Perspective / Swap hands: a tap is held for UI_SOFT_HOLD_MS and two packets
+	uint8_t  softLatch, softLatchSends;
+	uint8_t  chatWanted;            // the Chat button was tapped
+	uint32_t softLatchAt;
+
+	// pairing (only used while not connected)
+	UiCand   cands[UI_MAX_CAND];
+	uint32_t discStart;             // when the first candidate of this round appeared
+	uint16_t pairCode;              // remembered code, UI_PAIR_NONE if none
+	int8_t   chooserFocus;          // candidate slot the D-pad is on
+	int8_t   chooserPress;          // slot under the stylus, -1 if none
+	uint32_t chooserPressIp;
+	uint8_t  chooserDown;
+	int16_t  chooserX, chooserY;    // last stylus position while down
 
 	// ---- palette ----
 	uint8_t palette[768];
@@ -251,7 +309,7 @@ int ui_diff_rect(const uint8_t *a, const uint8_t *b, int w, int h, int *x0, int 
 void ui_set_mode(UiState *s, int mode);
 
 // Feed one received datagram. Handles "3DSM" data packets of every type and
-// validates lengths. Returns the data type handled (1-8) or 0 if the packet
+// validates lengths. Returns the data type handled (1-9) or 0 if the packet
 // was ignored (wrong magic, unknown type, too short, malformed).
 int ui_packet(UiState *s, const uint8_t *buf, int len);
 // Per-type parsers; p/len = the bytes after the 5-byte "3DSM"+type header.
@@ -263,6 +321,7 @@ int ui_parse_chunks(UiState *s, const uint8_t *p, int len);
 int ui_parse_inventory(UiState *s, const uint8_t *p, int len);
 int ui_parse_icon(UiState *s, const uint8_t *p, int len);
 int ui_parse_skin(UiState *s, const uint8_t *p, int len);
+int ui_parse_logo(UiState *s, const uint8_t *p, int len);
 
 // The hello carried this assets id. If it differs from the one held, font,
 // skin and icons are dropped from memory (the palette is kept) and will be
@@ -270,11 +329,31 @@ int ui_parse_skin(UiState *s, const uint8_t *p, int len);
 int  ui_set_assets(UiState *s, uint32_t id);
 // Classifies a received datagram: 0 = not a hello, 1 = legacy 4-byte hello,
 // 2 = hello from the mod (*assetsId = its assets id, 0 if it carried none).
-int  ui_parse_hello(const uint8_t *p, int len, uint32_t *assetsId);
+// *pairCode = its pair code, UI_PAIR_NONE if it carried none or an invalid one.
+int  ui_parse_hello(const uint8_t *p, int len, uint32_t *assetsId, uint16_t *pairCode);
+
+// ---- pairing ----
+int  ui_pair_valid(uint16_t code);
+void ui_set_pair(UiState *s, uint16_t code);       // the remembered code (from the SD card)
+// A hello arrived while not connected (ignored in every other mode).
+void ui_disc_hello(UiState *s, uint32_t ip, uint16_t port, int legacy, uint32_t assets, uint16_t code, uint32_t nowMs);
+// Call every poll while not connected: forgets silent PCs, ends the discovery
+// window, opens / closes the chooser (mode UI_MODE_CHOOSER). Returns 1 and
+// fills *out when that PC should be connected to without asking.
+int  ui_disc_tick(UiState *s, uint32_t nowMs, int forceChooser, UiCand *out);
+// Chooser input. Each returns 1 and fills *out when the user picked a PC.
+int  ui_chooser_touch(UiState *s, int down, int x, int y, UiCand *out);
+int  ui_chooser_key(UiState *s, int dir, int confirm, UiCand *out);   // dir: -1 up, +1 down
+// Rectangle of chooser row `row` (0 = top); returns its candidate slot, -1 if none.
+int  ui_chooser_row(const UiState *s, int row, int *x, int *y, int *w, int *h);
+// Draws one pairing symbol (0-11, anything else = grey "?" tile) centred on
+// (cx, cy), `size` pixels across, into a row-major RGB888 image.
+void ui_draw_symbol(const UiState *s, uint8_t *rgb, int w, int h, int cx, int cy, int size, int sym);
 // Install complete assets (from the network parsers or from the SD cache).
 void ui_install_font(UiState *s, const uint8_t *bits2048);
 void ui_install_palette(UiState *s, const uint8_t *rgb768);
 void ui_install_skin(UiState *s, const uint8_t *rgba);   // UI_SKIN_BYTES
+void ui_install_logo(UiState *s, const uint8_t *le16);   // UI_LOGO_BYTES
 int  ui_install_icon(UiState *s, int id, const uint8_t *rgba1024, const uint8_t *name32);
 
 // Call once per input poll with the stylus state. Acts on touch-down edges;
@@ -321,13 +400,27 @@ int  ui_take_keyboard_request(UiState *s, int *item, uint16_t *layout, const cha
 // Call when the (blocking) keyboard has closed: keeps the menu alive and
 // ignores the stylus until it is lifted.
 void ui_keyboard_done(UiState *s, uint32_t nowMs);
+// 1 (once) after the Chat button was tapped: open the keyboard, send what was
+// typed as UI_ACT_CHAT, then call ui_keyboard_done().
+int  ui_take_chat_request(UiState *s);
 
 // Builds a "3DSA" packet into out (at least UI_ACTION_MAX bytes); returns its
-// length. text/textLen are used by UI_ACT_MENU_TEXT only (b = text length).
-#define UI_ACTION_MAX (10 + UI_KB_MAX_TEXT)
+// length. text/textLen are used by UI_ACT_MENU_TEXT and UI_ACT_CHAT only
+// (b = text length, then the layout u16 - 0 for chat - and the text).
+#define UI_ACTION_MAX (10 + UI_CHAT_MAX_TEXT)
 int  ui_build_action(uint8_t *out, uint8_t seq, const UiAction *act, const char *text, int textLen);
 // Enters / leaves battery saver mode (also reachable via the touch button).
 void ui_set_saver(UiState *s, int on);
+// The soft byte to put into the input packet: what is held now, plus Pick
+// block / Swap hands taps that are still being reported (a short tap must
+// reach the PC even if a packet is lost or the PC samples slowly).
+uint8_t ui_soft_bits(const UiState *s);
+// Tell the UI that an input packet carrying ui_soft_bits() was sent.
+void ui_soft_sent(UiState *s);
+// 1 while such a tap is still being reported (send packets more often).
+int  ui_soft_pending(const UiState *s);
+// 1 if the top screen shows Minecraft's title screen (logo + splash).
+int  ui_title_showing(const UiState *s);
 void ui_draw_bottom(const UiState *s, uint8_t *rgb);  // 320x240x3
 
 #endif

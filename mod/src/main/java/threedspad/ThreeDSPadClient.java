@@ -27,7 +27,9 @@ public final class ThreeDSPadClient implements ClientModInitializer {
 	public void onInitializeClient() {
 		javax.imageio.ImageIO.setUseCache(false); // decode textures in memory, not through temp files
 		try {
-			link = new Link(readConfiguredIp());
+			Properties config = readConfig();
+			String ip = System.getProperty("threedspad.ip", config.getProperty("ip", ""));
+			link = new Link(ip, Pairing.parse(config.getProperty("pair")));
 		} catch (IOException e) {
 			LOGGER.error("Controlcraft3DS could not open its network socket; the 3DS will not connect", e);
 			return;
@@ -35,14 +37,15 @@ public final class ThreeDSPadClient implements ClientModInitializer {
 
 		GameFeed feed = new GameFeed(link);
 		ClientTickEvents.END_CLIENT_TICK.register(feed::tick);
+		Pairing.registerOverlay(link);
 		LOGGER.info("Controlcraft3DS is looking for a 3DS on the local network");
 	}
 
-	/** config/threedspad.properties: "ip" pins the 3DS address for networks that block broadcasts. */
-	private static String readConfiguredIp() {
-		String override = System.getProperty("threedspad.ip");
-		if (override != null) return override;
-
+	/**
+	 * config/threedspad.properties: "ip" pins the 3DS address for networks that block broadcasts; "pair" is this
+	 * game's pairing code (three coloured shapes), made up once and kept so a 3DS can recognise the game again.
+	 */
+	private static Properties readConfig() {
 		Path file = FabricLoader.getInstance().getConfigDir().resolve("threedspad.properties");
 		Properties props = new Properties();
 		try {
@@ -50,16 +53,21 @@ public final class ThreeDSPadClient implements ClientModInitializer {
 				try (Reader reader = Files.newBufferedReader(file)) {
 					props.load(reader);
 				}
-			} else {
-				props.setProperty("ip", "");
-				try (Writer writer = Files.newBufferedWriter(file)) {
-					props.store(writer, "Controlcraft3DS. Leave ip empty to find the 3DS automatically; "
-							+ "otherwise set it to the address shown on the 3DS.");
-				}
 			}
 		} catch (IOException | IllegalArgumentException e) {
 			LOGGER.warn("Could not read {}", file, e);
 		}
-		return props.getProperty("ip", "");
+		if (props.getProperty("ip") != null && Pairing.parse(props.getProperty("pair")) >= 0) return props;
+
+		props.putIfAbsent("ip", "");
+		props.setProperty("pair", Pairing.describe(Pairing.random()));
+		try (Writer writer = Files.newBufferedWriter(file)) {
+			props.store(writer, "Controlcraft3DS. ip: leave empty to find the 3DS automatically, otherwise the address "
+					+ "shown on the 3DS. pair: the symbols this game shows when a 3DS finds several games; "
+					+ "delete the line to get new ones.");
+		} catch (IOException e) {
+			LOGGER.warn("Could not write {}", file, e);
+		}
+		return props;
 	}
 }

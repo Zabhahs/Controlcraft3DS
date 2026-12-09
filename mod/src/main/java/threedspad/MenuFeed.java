@@ -16,8 +16,13 @@ import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.ObjectSelectionList;
 import net.minecraft.client.gui.components.events.ContainerEventHandler;
 import net.minecraft.client.gui.components.events.GuiEventListener;
+import net.minecraft.client.gui.screens.ChatScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.client.gui.components.SplashRenderer;
+import net.minecraft.network.chat.Component;
+import threedspad.mixin.SplashAccess;
+import threedspad.mixin.TitleScreenAccess;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.gui.screens.multiplayer.ServerSelectionList;
 import net.minecraft.client.gui.screens.worldselection.WorldSelectionList;
@@ -37,7 +42,7 @@ import threedspad.mixin.SliderAccess;
  */
 final class MenuFeed {
 	private static final int TYPE_MENU = 7;
-	private static final int KIND_BUTTON = 1, KIND_SLIDER = 2, KIND_TEXT = 3, KIND_LABEL = 4, KIND_ROW = 5;
+	private static final int KIND_BUTTON = 1, KIND_SLIDER = 2, KIND_TEXT = 3, KIND_LABEL = 4, KIND_ROW = 5, KIND_SPLASH = 6;
 	private static final int FLAG_ACTIVE = 1, FLAG_FOCUSED = 2, FLAG_SELECTED = 4, FLAG_OFFSCREEN = 8;
 	private static final int ACTION_TAP = 4, ACTION_TEXT = 5;
 	private static final int MAX_ITEMS = 96, MAX_LABEL = 80, MAX_TITLE = 40;
@@ -97,6 +102,15 @@ final class MenuFeed {
 			try {
 				built = collect(current);
 				canvasHeight = arrange(built);
+				String splash = splash(current);
+				if (splash != null && built.size() < MAX_ITEMS) {
+					// Top screen only: no place on the touch layout, never tappable.
+					Item item = new Item();
+					item.kind = KIND_SPLASH;
+					item.label = splash;
+					built = new ArrayList<>(built);
+					built.add(item);
+				}
 			} catch (RuntimeException e) {
 				// A screen from another mod did something unexpected: show no menu rather than break the game.
 				if (!failed) {
@@ -113,7 +127,7 @@ final class MenuFeed {
 		// Everything the 3DS will see, as one blob: if it is unchanged there is nothing new to say.
 		ByteBuffer blob = ByteBuffer.allocate(16 + title.length + built.size() * (20 + MAX_LABEL)).order(ByteOrder.LITTLE_ENDIAN);
 		ByteBuffer shape = ByteBuffer.allocate(8 + built.size() * 20).order(ByteOrder.LITTLE_ENDIAN);
-		blob.put((byte) (open ? 1 : 0)).putShort((short) guiWidth).putShort((short) guiHeight).putShort((short) canvasHeight).put(title);
+		blob.put((byte) (open ? (current instanceof TitleScreen ? 3 : 1) : 0)).putShort((short) guiWidth).putShort((short) guiHeight).putShort((short) canvasHeight).put(title);
 		shape.putInt(open ? System.identityHashCode(current) : 0).putInt(built.size());
 		int[] starts = new int[built.size() + 1];
 		for (int i = 0; i < built.size(); i++) {
@@ -163,7 +177,7 @@ final class MenuFeed {
 		int index = 0;
 		do {
 			ByteBuffer out = ByteBuffer.allocate(1100).order(ByteOrder.LITTLE_ENDIAN);
-			out.putShort((short) rev).putShort((short) layout).put((byte) (open ? 1 : 0));
+			out.putShort((short) rev).putShort((short) layout).put((byte) (open ? (screen instanceof TitleScreen ? 3 : 1) : 0));
 			out.put((byte) built.size()).put((byte) index);
 			int countAt = out.position();
 			out.put((byte) 0);
@@ -189,11 +203,17 @@ final class MenuFeed {
 			return;
 		}
 		Item item = items.get(action.a());
+		if (item.kind == KIND_SPLASH) return;
 		try {
 			if (action.action() == ACTION_TEXT) {
 				if (item.widget instanceof EditBox box && box.isActive() && action.text() != null) {
 					screen.setFocused(box);
 					box.setValue(action.text());
+					if (screen instanceof ChatScreen chat && !action.text().isBlank()) {
+						// In the chat screen OK on the 3DS keyboard means "send", as Enter does on the PC.
+						chat.handleChatInput(action.text(), true);
+						mc.gui.setScreen(null);
+					}
 				}
 				return;
 			}
@@ -233,6 +253,15 @@ final class MenuFeed {
 			ThreeDSPadClient.LOGGER.warn("3DS menu action failed on {}", screen.getClass().getName(), e);
 		}
 		forceSend = true;
+	}
+
+	/** The splash of the title screen ("Also try Terraria!"), or null. */
+	private static String splash(Screen screen) {
+		if (!(screen instanceof TitleScreen)) return null;
+		SplashRenderer renderer = ((TitleScreenAccess) screen).threedspad$splash();
+		if (renderer == null) return null;
+		Component text = ((SplashAccess) renderer).threedspad$text();
+		return text == null || text.getString().isBlank() ? null : text.getString();
 	}
 
 	private static String title(Screen screen) {
