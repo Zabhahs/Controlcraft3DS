@@ -173,7 +173,12 @@ packet parsers and the SD cache. `sh tools/make_cia.sh` builds the installable
 `banner/make_banner_model.py`, but turning it into `banner.bnr` (pycgfx for
 the model, bannertool for the container and audio) was done by hand and is
 not scripted, so rerunning the model script does not change the banner in
-the `.cia`.
+the `.cia`. `MAKEROM=/path/to/makerom` points the script at a makerom that is
+not on the PATH.
+
+Where devkitPro's package server cannot be reached (it blocks some networks),
+the `devkitpro/devkitarm` Docker image has the same toolchain under
+`/opt/devkitpro`.
 
 **Releases** are published by `.github/workflows/release.yml`: when `main`
 holds a version (`UI_APP_VERSION` in `3ds/source/ui.h`, equal to `version` in
