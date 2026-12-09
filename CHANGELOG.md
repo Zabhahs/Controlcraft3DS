@@ -37,11 +37,39 @@ other way round (the new features need both).
 - A screen set to Off, or a screen that does not show what changed, is not redrawn.
 - The 3DS asks a saved PC address once a second at first, then every 10 s.
 
+### Fixed
+- **HOME button freeze**: pressing HOME could hang the console until a long
+  press of POWER. The app held a `gsp::Lcd` session (backlights, brightness)
+  for its whole run; the HOME Menu needs one of that service's few session
+  slots, so each side waited for the other. The app now opens `gsp::Lcd`, and
+  `ptm:sysm` for the notification light, only for each switch, never waits for
+  a free slot, and retries a switch that could not be made.
+- **Dark HOME Menu**: when the app had turned the screens off or dimmed them
+  (waiting screen left alone, battery saver, screen timers, a screen set to
+  Off), HOME, POWER and exit now light them at your brightness first.
+- **Black screens after coming back** from the HOME Menu or sleep: that now
+  counts as use, so the waiting screen and the screen timers start over.
+- **Backlight control lost for the whole run** if the service was busy at
+  launch: it is asked for again every few seconds.
+- **CIA title version**: makerom drops the middle number, so 1.3.2 went out
+  stamped 1.0.2 and 1.4.0 would have looked older than it. The CIA script now
+  writes the version itself and takes it from the version the app shows.
+
 ### Changed
 - The config file options (`ip`, `pair`, `toggles`) are in the settings screen too.
 - The mod needs UDP port 8890 as well as 8889 for the find-by-address path.
+- **D-pad right shows the player list** (hold) instead of opening the PC chat
+  screen; chat is typed on the 3DS with the Chat button. Controllers Controlify
+  already knows keep their saved binds until reset in Controlify's settings.
+
+### Build
+- `cia.rsf` has one `SystemControlInfo` block (it had two).
+- The banner is packed as checked in; README and `make_cia.sh` now say how it
+  was made, and `bannertool` is no longer listed as needed for the CIA.
+- `make_banner_model.py` writes glTF bounds that match the stored data; the
+  experimental sway banner is marked as not for the CIA.
 
 ### Not yet seen on real hardware
-The notification light, the dimming and the backlight switching were checked
-in the 3DS render test only; the Xaero integration was built against Xaero's
+The HOME button fix, the notification light, the dimming and the backlight
+switching were checked in the 3DS render test and by building the app only; the Xaero integration was built against Xaero's
 Minimap 26.6.3 but not run with it installed.

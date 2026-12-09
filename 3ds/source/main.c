@@ -104,7 +104,6 @@ static bool lcdAvailable = false;
 static bool topLit = true, botLit = true;
 static u32 brightTop = 0, brightBot = 0;       // the user's brightness (raw), 0 = unknown
 static bool dimmed = false;
-static Handle ptmSysm = 0;                     // for the notification LED (0 = not available)
 static volatile bool backlightResync = false;  // APT took the screens over meanwhile
 static int stereoQ = 0;                        // current stereo strength, 0..STEREO_STEPS
 static PendingAction actionQ[MAX_PENDING];
@@ -120,31 +119,89 @@ static struct sockaddr_in pc;                  // who we talk to (valid while co
 static bool connected = false;
 static u8 battery = 0xFF;
 static volatile bool netReset = false;         // woke from sleep: reopen the socket
+static volatile bool cameBack = false;         // back from HOME / sleep: counts as activity
 static u32 suppressKeys = 0;                   // held when a PC was picked: not reported until released
 static bool inKeyboard = false;                // the software keyboard applet is open
 static u64 lastHello = 0, lastSend = 0, connectedAt = 0;
 static u64 lastActivity = 0;                   // last key / stick / touch / input change
 
-// Each screen's backlight on or off (only the ones that change are touched).
-static void setBacklights(bool top, bool bot)
+// ---- gsp::Lcd (backlights, brightness) and ptm:sysm (notification LED) ----
+//
+// Neither session is ever held open. gsp::Lcd has very few session slots and
+// the HOME Menu needs one when it takes over: holding ours for the whole run
+// left the HOME Menu blocked waiting for a slot while we were suspended
+// waiting for the HOME Menu - a deadlock only a forced power-off got out of.
+// So every switch opens the service, does its work and closes it again.
+//
+// The open never waits: with no free slot srv would otherwise block until one
+// is released, which (inside the APT hook, or on exit while the HOME Menu is
+// in front) is the same deadlock again. It fails instead and is retried.
+static bool openNoWait(Handle *h, const char *name)
 {
-	if (!lcdAvailable) return;
-	if (backlightResync || top != topLit) {
-		if (top) GSPLCD_PowerOnBacklight(GSPLCD_SCREEN_TOP);
-		else     GSPLCD_PowerOffBacklight(GSPLCD_SCREEN_TOP);
-	}
-	if (backlightResync || bot != botLit) {
-		if (bot) GSPLCD_PowerOnBacklight(GSPLCD_SCREEN_BOTTOM);
-		else     GSPLCD_PowerOffBacklight(GSPLCD_SCREEN_BOTTOM);
-	}
-	topLit = top;
-	botLit = bot;
-	backlightResync = false;
+	srvSetBlockingPolicy(true);         // true = fail at once instead of waiting
+	Result rc = srvGetServiceHandle(h, name);
+	srvSetBlockingPolicy(false);
+	return R_SUCCEEDED(rc);
 }
 
-static void setBacklight(bool on)
+static bool lcdOpen(void)
 {
-	setBacklights(on, on);
+	srvSetBlockingPolicy(true);
+	Result rc = gspLcdInit();
+	srvSetBlockingPolicy(false);
+	return R_SUCCEEDED(rc);
+}
+
+// Is the service there at all? Asked at launch and again every few seconds
+// while the answer is no (the slot may just have been busy). Also learns the
+// user's brightness, which dimming goes back to.
+static void lcdProbe(void)
+{
+	u32 v;
+	if (!lcdOpen()) return;
+	if (R_SUCCEEDED(GSPLCD_GetBrightness(GSPLCD_SCREEN_TOP, &v)) && v) brightTop = v;
+	if (R_SUCCEEDED(GSPLCD_GetBrightness(GSPLCD_SCREEN_BOTTOM, &v)) && v) brightBot = v;
+	gspLcdExit();
+	lcdAvailable = true;
+}
+
+static u64 lcdRetryAt = 0;              // a failed switch is tried again from then on
+
+// Each screen's backlight on or off (only the ones that change are touched).
+// The state is only recorded for what actually switched.
+static void setBacklights(bool top, bool bot)
+{
+	if (!lcdAvailable) {
+		backlightResync = false;        // nothing to re-sync: we never switch them
+		return;
+	}
+	bool doTop = backlightResync || top != topLit;
+	bool doBot = backlightResync || bot != botLit;
+	if (!doTop && !doBot) return;
+	u64 t = osGetTime();
+	if (t < lcdRetryAt) return;
+	if (!lcdOpen()) {
+		lcdRetryAt = t + 250;
+		return;
+	}
+	bool ok = true;
+	if (doTop) {
+		Result rc = top ? GSPLCD_PowerOnBacklight(GSPLCD_SCREEN_TOP) : GSPLCD_PowerOffBacklight(GSPLCD_SCREEN_TOP);
+		if (R_SUCCEEDED(rc)) topLit = top; else ok = false;
+	}
+	if (doBot) {
+		Result rc = bot ? GSPLCD_PowerOnBacklight(GSPLCD_SCREEN_BOTTOM) : GSPLCD_PowerOffBacklight(GSPLCD_SCREEN_BOTTOM);
+		if (R_SUCCEEDED(rc)) botLit = bot; else ok = false;
+	}
+	gspLcdExit();
+	if (ok) backlightResync = false;
+	else lcdRetryAt = t + 250;
+}
+
+static u32 dimOf(u32 v)
+{
+	u32 d = v * DIM_PERCENT / 100;
+	return d > 0x10 ? d : 0x10;
 }
 
 // Dimmed: both screens at DIM_PERCENT of the user's brightness, read just
@@ -153,24 +210,71 @@ static void setBacklight(bool on)
 static void setDim(bool dim)
 {
 	if (!lcdAvailable || dim == dimmed) return;
-	dimmed = dim;
-	if (dim) {
-		u32 t, b;
-		if (R_SUCCEEDED(GSPLCD_GetBrightness(GSPLCD_SCREEN_TOP, &t)) && t) brightTop = t;
-		if (R_SUCCEEDED(GSPLCD_GetBrightness(GSPLCD_SCREEN_BOTTOM, &b)) && b) brightBot = b;
+	u64 t = osGetTime();
+	if (t < lcdRetryAt || !lcdOpen()) {
+		if (t >= lcdRetryAt) lcdRetryAt = t + 250;
+		return;
 	}
-	if (brightTop) GSPLCD_SetBrightnessRaw(GSPLCD_SCREEN_TOP, dim ? (brightTop * DIM_PERCENT / 100 > 0x10 ? brightTop * DIM_PERCENT / 100 : 0x10) : brightTop);
-	if (brightBot) GSPLCD_SetBrightnessRaw(GSPLCD_SCREEN_BOTTOM, dim ? (brightBot * DIM_PERCENT / 100 > 0x10 ? brightBot * DIM_PERCENT / 100 : 0x10) : brightBot);
+	if (dim) {
+		u32 v;
+		if (R_SUCCEEDED(GSPLCD_GetBrightness(GSPLCD_SCREEN_TOP, &v)) && v) brightTop = v;
+		if (R_SUCCEEDED(GSPLCD_GetBrightness(GSPLCD_SCREEN_BOTTOM, &v)) && v) brightBot = v;
+	}
+	if (brightTop) GSPLCD_SetBrightnessRaw(GSPLCD_SCREEN_TOP, dim ? dimOf(brightTop) : brightTop);
+	if (brightBot) GSPLCD_SetBrightnessRaw(GSPLCD_SCREEN_BOTTOM, dim ? dimOf(brightBot) : brightBot);
+	gspLcdExit();
+	dimmed = dim;
+}
+
+// Full brightness and both backlights on, for the moments where nobody
+// retries later (about to be suspended, exiting, handing the screens to the
+// keyboard applet): up to `tries` attempts 10 ms apart. The HOME Menu must
+// not come up on dark or dimmed screens.
+static bool lcdRestore(int tries)
+{
+	if (!lcdAvailable || (topLit && botLit && !dimmed && !backlightResync)) return true;
+	for (int i = 0; i < tries; i++) {
+		if (lcdOpen()) {
+			if (dimmed) {
+				if (brightTop) GSPLCD_SetBrightnessRaw(GSPLCD_SCREEN_TOP, brightTop);
+				if (brightBot) GSPLCD_SetBrightnessRaw(GSPLCD_SCREEN_BOTTOM, brightBot);
+			}
+			Result rc = GSPLCD_PowerOnBacklight(GSPLCD_SCREEN_BOTH);
+			gspLcdExit();
+			dimmed = false;
+			if (R_SUCCEEDED(rc)) {
+				topLit = botLit = true;
+				backlightResync = false;
+				return true;
+			}
+		}
+		if (i < tries - 1) svcSleepThread(10000000LL);
+	}
+	return false;
+}
+
+// aptMainLoop(), but HOME or POWER never finds dark or dimmed screens: if we
+// switched them (waiting screen left alone, battery saver, idle timers, a
+// screen set to Off) they are restored here, while we are still the app in
+// front and the gsp::Lcd slot is ours to take - not from the suspend hook,
+// when the HOME Menu is already on its way in. Up to half a second.
+static bool appMainLoop(void)
+{
+	if ((!topLit || !botLit || dimmed) && aptShouldJumpToHome()) lcdRestore(50);
+	return aptMainLoop();
 }
 
 // ptm:sysm SetInfoLEDPattern (0x0801): 100 bytes of pattern as 25 words.
+// Opened per pattern like gsp::Lcd above; busy or not allowed: skipped.
 static void ledSend(const LedPattern *p)
 {
-	if (!ptmSysm) return;
+	Handle h;
+	if (!openNoWait(&h, "ptm:sysm")) return;
 	u32 *cmd = getThreadCommandBuffer();
 	cmd[0] = IPC_MakeHeader(0x801, 25, 0);   // 0x08010640
 	memcpy(&cmd[1], p, sizeof(*p));
-	svcSendSyncRequest(ptmSysm);
+	svcSendSyncRequest(h);
+	svcCloseHandle(h);
 }
 
 static void ledOff(void)
@@ -226,8 +330,8 @@ static void aptCallback(APT_HookType hook, void *param)
 	(void)param;
 	if (hook == APTHOOK_ONSUSPEND || hook == APTHOOK_ONSLEEP || hook == APTHOOK_ONEXIT) {
 		// Nothing slow in here: the system is waiting for us to let go (HOME
-		// Menu, sleep, close). No pauses and no SD card writes; unsaved cache
-		// data is written by the main loop's regular write-back instead.
+		// Menu, sleep, close). No SD card writes; unsaved cache data is
+		// written by the main loop's regular write-back instead.
 		sendNeutral(0);
 	}
 	if (hook == APTHOOK_ONSUSPEND || hook == APTHOOK_ONSLEEP || hook == APTHOOK_ONEXIT) {
@@ -235,11 +339,15 @@ static void aptCallback(APT_HookType hook, void *param)
 		ui.ledChanged = 1;              // shown again when we are back
 	}
 	if (hook == APTHOOK_ONSUSPEND || hook == APTHOOK_ONSLEEP || hook == APTHOOK_ONEXIT || hook == APTHOOK_ONWAKEUP) {
-		setDim(false);                  // the HOME menu gets the user's brightness
-		if (lcdAvailable) GSPLCD_PowerOnBacklight(GSPLCD_SCREEN_BOTH);
-		topLit = botLit = true;
+		// The HOME Menu gets lit screens at the user's brightness. Normally
+		// done already before we get here (see appMainLoop); this is the
+		// fallback, 40 ms at worst and never a held session (see lcdOpen).
+		// If it still cannot be had, the main loop does it once we are back
+		// (cameBack makes it want light).
+		lcdRestore(5);
 	}
 	if (hook == APTHOOK_ONRESTORE || hook == APTHOOK_ONWAKEUP) {
+		cameBack = true;                // the waiting screen stays lit for a while again
 		backlightResync = true;
 		botShownValid = false;          // repaint everything
 		ui.dirtyTop = ui.dirtyBot = 1;
@@ -468,10 +576,9 @@ static bool runKeyboard(const InputState *in, const char *initial, const char *h
 		sendto(sock, pkt, sizeof(pkt), 0, (const struct sockaddr *)&pc, sizeof(pc));
 		svcSleepThread(15000000LL);
 	}
-	setDim(false);
-
-	// The applet takes over both screens: hand them over lit and in 2D.
-	setBacklight(true);
+	// The applet takes over both screens: hand them over lit, at the user's
+	// brightness and in 2D.
+	lcdRestore(50);
 	if (gfxIs3D()) {
 		gfxSet3D(false);
 		gfxScreenSwapBuffers(GFX_TOP, false);
@@ -779,12 +886,8 @@ int main(void)
 		return 0;
 	}
 
-	lcdAvailable = R_SUCCEEDED(gspLcdInit());
-	if (lcdAvailable) {
-		if (R_FAILED(GSPLCD_GetBrightness(GSPLCD_SCREEN_TOP, &brightTop))) brightTop = 0;
-		if (R_FAILED(GSPLCD_GetBrightness(GSPLCD_SCREEN_BOTTOM, &brightBot))) brightBot = 0;
-	}
-	if (R_FAILED(srvGetServiceHandle(&ptmSysm, "ptm:sysm"))) ptmSysm = 0;   // no LED then
+	// Probe only: the session must not stay open (see lcdOpen).
+	lcdProbe();
 	loadPcAddr();
 	aptHookCookie aptCookie;
 	aptHook(&aptCookie, aptCallback, NULL);
@@ -806,12 +909,21 @@ int main(void)
 	u64 lastTouch = lastActivity, peekUntil = 0, lastFind = 0;
 	int idleLevel = 0;                          // 0 normal, 1 dimmed, 2 screens off
 
-	while (aptMainLoop()) {
+	while (appMainLoop()) {
 		hidScanInput();
 		u32 keys = hidKeysHeld();
 		if ((keys & KEY_START) && (keys & KEY_SELECT)) break;
 
 		u64 now = osGetTime();
+
+		// Back from the HOME Menu or from sleep: someone is there.
+		// (also restarts the idle timers: the screens do not go dim or dark
+		// again straight away)
+		if (cameBack) {
+			cameBack = false;
+			lastActivity = now;
+			lastTouch = now;
+		}
 
 		// Back from sleep: the old socket is useless and whatever we showed is
 		// stale. Start over; the PC's next hello reconnects.
@@ -840,6 +952,7 @@ int main(void)
 			lastBattery = now;
 			battery = readBattery(ptmuOk);
 			ui_set_battery(&ui, battery);
+			if (!lcdAvailable) lcdProbe();  // busy at launch: backlight control comes back
 		}
 
 		if (connected && now - lastHello > HELLO_TIMEOUT_MS) disconnect(now);
@@ -1072,13 +1185,14 @@ int main(void)
 	sendNeutral(8000000LL);             // nothing stays pressed on the PC
 	aptUnhook(&aptCookie);
 	ledOff();
-	if (ptmSysm) svcCloseHandle(ptmSysm);
-	setDim(false);
+	// Never leave with dark or dimmed screens. Only if we switched them
+	// ourselves (when the app is closed from the HOME Menu they are lit and
+	// gsp::Lcd is none of our business); tried before and after the SD
+	// write, up to a second.
+	lcdRestore(50);
 	cache_flush(&cache, &ui);
-	backlightResync = true;
-	setBacklight(true);
+	lcdRestore(50);
 	gfxSet3D(false);
-	if (lcdAvailable) gspLcdExit();
 	if (sock >= 0) close(sock);
 	socExit();
 	free(socBuf);
