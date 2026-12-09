@@ -45,7 +45,7 @@ final class MenuFeed {
 	private static final int KIND_BUTTON = 1, KIND_SLIDER = 2, KIND_TEXT = 3, KIND_LABEL = 4, KIND_ROW = 5, KIND_SPLASH = 6;
 	private static final int FLAG_ACTIVE = 1, FLAG_FOCUSED = 2, FLAG_SELECTED = 4, FLAG_OFFSCREEN = 8;
 	private static final int ACTION_TAP = 4, ACTION_TEXT = 5;
-	private static final int MAX_ITEMS = 96, MAX_LABEL = 80, MAX_TITLE = 40;
+	private static final int MAX_ITEMS_V3 = 96, MAX_ITEMS_V4 = 400, MAX_LABEL = 80, MAX_TITLE = 40;
 	private static final int CANVAS_WIDTH = 320, MARGIN = 4, GAP = 3;
 	private static final int KEY_ENTER = 257;
 
@@ -74,6 +74,7 @@ final class MenuFeed {
 	private long lastFullTick;
 	private int closedSends;
 	private boolean failed;
+	private int proto = 3, maxItems = MAX_ITEMS_V3;  // the 3DS's protocol: 4 has 16-bit counts and longer menus
 
 	MenuFeed(Link link) {
 		this.link = link;
@@ -91,7 +92,13 @@ final class MenuFeed {
 		forceSend = true;
 	}
 
-	void tick(Minecraft mc, long tick) {
+	void tick(Minecraft mc, long tick, int protocol) {
+		if (protocol != proto) {
+			proto = protocol;
+			maxItems = protocol >= 4 ? MAX_ITEMS_V4 : MAX_ITEMS_V3;
+			lastBlob = new byte[0];      // another header format: send everything again
+			forceSend = true;
+		}
 		if (tick % 2 != 0 && !forceSend) return;
 
 		Screen current = mc.gui.screen();
@@ -103,7 +110,7 @@ final class MenuFeed {
 				built = collect(current);
 				canvasHeight = arrange(built);
 				String splash = splash(current);
-				if (splash != null && built.size() < MAX_ITEMS) {
+				if (splash != null && built.size() < maxItems) {
 					// Top screen only: no place on the touch layout, never tappable.
 					Item item = new Item();
 					item.kind = KIND_SPLASH;
@@ -178,9 +185,12 @@ final class MenuFeed {
 		do {
 			ByteBuffer out = ByteBuffer.allocate(1100).order(ByteOrder.LITTLE_ENDIAN);
 			out.putShort((short) rev).putShort((short) layout).put((byte) (open ? (screen instanceof TitleScreen ? 3 : 1) : 0));
-			out.put((byte) built.size()).put((byte) index);
+			boolean v4 = proto >= 4;
+			if (v4) out.putShort((short) built.size()).putShort((short) index);
+			else out.put((byte) built.size()).put((byte) index);
 			int countAt = out.position();
-			out.put((byte) 0);
+			if (v4) out.putShort((short) 0);
+			else out.put((byte) 0);
 			out.putShort((short) guiWidth).putShort((short) guiHeight).putShort((short) canvasHeight);
 			out.put((byte) title.length).put(title);
 			int count = 0;
@@ -189,7 +199,8 @@ final class MenuFeed {
 				index++;
 				count++;
 			}
-			out.put(countAt, (byte) count);
+			if (v4) out.putShort(countAt, (short) count);
+			else out.put(countAt, (byte) count);
 			link.send(TYPE_MENU, out.array(), out.position());
 		} while (index < sendable);
 	}
@@ -197,12 +208,12 @@ final class MenuFeed {
 	/** A tap or typed text from the 3DS. Ignored unless it was aimed at the menu that is still showing. */
 	@SuppressWarnings({"rawtypes", "unchecked"})
 	void apply(Minecraft mc, Link.Action action) {
-		if (screen == null || mc.gui.screen() != screen || action.layout() != layout || action.a() >= items.size()) {
-			ThreeDSPadClient.LOGGER.debug("Ignored 3DS menu action {} on item {}: layout {} vs {}, screen current {}", action.action(), action.a(),
+		if (screen == null || mc.gui.screen() != screen || action.layout() != layout || action.item() >= items.size()) {
+			ThreeDSPadClient.LOGGER.debug("Ignored 3DS menu action {} on item {}: layout {} vs {}, screen current {}", action.action(), action.item(),
 					action.layout(), layout, screen != null && mc.gui.screen() == screen);
 			return;
 		}
-		Item item = items.get(action.a());
+		Item item = items.get(action.item());
 		if (item.kind == KIND_SPLASH) return;
 		try {
 			if (action.action() == ACTION_TEXT) {
@@ -271,20 +282,20 @@ final class MenuFeed {
 
 	// ---------------------------------------------------------------- collecting
 
-	private static List<Item> collect(Screen screen) {
+	private List<Item> collect(Screen screen) {
 		List<Item> fixed = new ArrayList<>(), listed = new ArrayList<>();
 		int[] lists = {0};
 		walk(screen.children(), null, null, 0, fixed, listed, lists, 0);
-		List<Item> all = new ArrayList<>(fixed.subList(0, Math.min(fixed.size(), MAX_ITEMS)));
+		List<Item> all = new ArrayList<>(fixed.subList(0, Math.min(fixed.size(), maxItems)));
 		// Buttons outside lists always make it; long lists are cut off at what one menu can carry.
 		for (Item item : listed) {
-			if (all.size() >= MAX_ITEMS) break;
+			if (all.size() >= maxItems) break;
 			all.add(item);
 		}
 		return all;
 	}
 
-	private static void walk(List<? extends GuiEventListener> children, AbstractSelectionList<?> list,
+	private void walk(List<? extends GuiEventListener> children, AbstractSelectionList<?> list,
 			GuiEventListener entry, int entryIndex, List<Item> fixed, List<Item> listed, int[] lists, int depth) {
 		if (depth > 6) return;
 		for (GuiEventListener child : children) {
@@ -293,7 +304,7 @@ final class MenuFeed {
 				int listIndex = lists[0]++;
 				int index = 0;
 				for (GuiEventListener row : inner.children()) {
-					if (listed.size() >= MAX_ITEMS * 2) break;
+					if (listed.size() >= maxItems * 2) break;
 					int before = listed.size();
 					if (row instanceof ContainerEventHandler container) {
 						walk(container.children(), inner, row, index, fixed, listed, lists, depth + 1);

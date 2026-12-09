@@ -17,6 +17,10 @@
 //   - input is sent only when it changes, plus a heartbeat (150 ms while
 //     something is held, 250 ms when idle), so the Wi-Fi radio can idle
 //   - the waiting screen turns its backlights off after a minute untouched
+//   - while playing, the screens dim and then go dark when the touch screen is
+//     not used for a while (the times are set in the mod's settings); data
+//     keeps flowing, so a menu, a chest or a hit lights them again
+//   - a screen set to "Off" in the mod's settings keeps its backlight off
 //   - "Battery saver" turns both backlights off, stops all drawing and tells
 //     the PC (soft byte bit 2) to stop sending UI data altogether
 //   - the parallax barrier is only on while the 3D slider is up AND the map
@@ -27,6 +31,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <malloc.h>
+#include <sys/stat.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/socket.h>
@@ -35,6 +40,7 @@
 
 #include "ui.h"
 #include "cache.h"
+#include "led.h"
 
 #define PORT             8889
 #define SOC_BUFSIZE      0x100000
@@ -54,7 +60,7 @@
 #define BOT_FRAME_MS     50         // inventory redraw cap (~20 fps)
 #define ACTION_REPEATS   3          // copies of every action, see actionAt[]
 #define LEGACY_SCREEN_MS 5000       // legacy mode: status screen stays lit this long
-#define INPUT_LEN        22
+#define INPUT_LEN        23         // byte 22 = this app's protocol version
 #define BATTERY_POLL_MS  5000
 #define MAX_RX_PER_POLL  64
 #define BLIT_TILE        16         // columns per blit pass (16 x 240 px x 3 B = 11.5 KB, fits L1)
@@ -62,6 +68,14 @@
 #define CACHE_DIR        "sdmc:/3ds/controlcraft3ds/packs"
 #define PAIR_FILE        "sdmc:/3ds/controlcraft3ds/pair.bin"
 #define IDENT_MS         500        // chooser: ask the PCs to show their symbols this often
+#define PCADDR_FILE      "sdmc:/3ds/controlcraft3ds/pc.txt"
+#define FIND_PORT        8890       // the mod listens here for "3DSF" (an address typed on the 3DS)
+#define FIND_MS          1000
+#define FIND_SLOW_MS     10000   // after FIND_FAST_MS untouched on the waiting screen
+#define FIND_FAST_MS     30000
+#define PEEK_MS          10000      // bottom screen set to Off: a touch shows it this long
+#define DIM_PERCENT      30         // dimmed backlight, % of the user's brightness
+#define LED_FLASH_MS     1200       // a hit's flash, before the effect colours come back
 
 typedef struct {
 	u32 keys;
@@ -87,7 +101,10 @@ static u8 botShown[UI_BOT_W * UI_BOT_H * 3];   // what the bottom LCD currently 
 static volatile bool botShownValid = false;
 
 static bool lcdAvailable = false;
-static bool backlightOn = true;
+static bool topLit = true, botLit = true;
+static u32 brightTop = 0, brightBot = 0;       // the user's brightness (raw), 0 = unknown
+static bool dimmed = false;
+static Handle ptmSysm = 0;                     // for the notification LED (0 = not available)
 static volatile bool backlightResync = false;  // APT took the screens over meanwhile
 static int stereoQ = 0;                        // current stereo strength, 0..STEREO_STEPS
 static PendingAction actionQ[MAX_PENDING];
@@ -108,14 +125,59 @@ static bool inKeyboard = false;                // the software keyboard applet i
 static u64 lastHello = 0, lastSend = 0, connectedAt = 0;
 static u64 lastActivity = 0;                   // last key / stick / touch / input change
 
-static void setBacklight(bool on)
+// Each screen's backlight on or off (only the ones that change are touched).
+static void setBacklights(bool top, bool bot)
 {
 	if (!lcdAvailable) return;
-	if (backlightOn == on && !backlightResync) return;
-	if (on) GSPLCD_PowerOnBacklight(GSPLCD_SCREEN_BOTH);
-	else    GSPLCD_PowerOffBacklight(GSPLCD_SCREEN_BOTH);
-	backlightOn = on;
+	if (backlightResync || top != topLit) {
+		if (top) GSPLCD_PowerOnBacklight(GSPLCD_SCREEN_TOP);
+		else     GSPLCD_PowerOffBacklight(GSPLCD_SCREEN_TOP);
+	}
+	if (backlightResync || bot != botLit) {
+		if (bot) GSPLCD_PowerOnBacklight(GSPLCD_SCREEN_BOTTOM);
+		else     GSPLCD_PowerOffBacklight(GSPLCD_SCREEN_BOTTOM);
+	}
+	topLit = top;
+	botLit = bot;
 	backlightResync = false;
+}
+
+static void setBacklight(bool on)
+{
+	setBacklights(on, on);
+}
+
+// Dimmed: both screens at DIM_PERCENT of the user's brightness, read just
+// before dimming (it may have been changed in the HOME menu meanwhile) and
+// put back when the screens are used again.
+static void setDim(bool dim)
+{
+	if (!lcdAvailable || dim == dimmed) return;
+	dimmed = dim;
+	if (dim) {
+		u32 t, b;
+		if (R_SUCCEEDED(GSPLCD_GetBrightness(GSPLCD_SCREEN_TOP, &t)) && t) brightTop = t;
+		if (R_SUCCEEDED(GSPLCD_GetBrightness(GSPLCD_SCREEN_BOTTOM, &b)) && b) brightBot = b;
+	}
+	if (brightTop) GSPLCD_SetBrightnessRaw(GSPLCD_SCREEN_TOP, dim ? (brightTop * DIM_PERCENT / 100 > 0x10 ? brightTop * DIM_PERCENT / 100 : 0x10) : brightTop);
+	if (brightBot) GSPLCD_SetBrightnessRaw(GSPLCD_SCREEN_BOTTOM, dim ? (brightBot * DIM_PERCENT / 100 > 0x10 ? brightBot * DIM_PERCENT / 100 : 0x10) : brightBot);
+}
+
+// ptm:sysm SetInfoLEDPattern (0x0801): 100 bytes of pattern as 25 words.
+static void ledSend(const LedPattern *p)
+{
+	if (!ptmSysm) return;
+	u32 *cmd = getThreadCommandBuffer();
+	cmd[0] = IPC_MakeHeader(0x801, 25, 0);   // 0x08010640
+	memcpy(&cmd[1], p, sizeof(*p));
+	svcSendSyncRequest(ptmSysm);
+}
+
+static void ledOff(void)
+{
+	LedPattern p;
+	led_off(&p);
+	ledSend(&p);
 }
 
 static void put16(u8 *p, u16 v) { p[0] = (u8)v; p[1] = (u8)(v >> 8); }
@@ -135,6 +197,7 @@ static void buildInput(u8 *p, const InputState *in)
 	put16(p + 18, in->touchY);
 	p[20] = in->soft;
 	p[21] = in->battery;
+	p[22] = UI_PROTO;
 }
 
 // "Everything released", three times: the PC must not keep walking when the
@@ -167,9 +230,14 @@ static void aptCallback(APT_HookType hook, void *param)
 		// data is written by the main loop's regular write-back instead.
 		sendNeutral(0);
 	}
-	if (hook == APTHOOK_ONSUSPEND || hook == APTHOOK_ONEXIT || hook == APTHOOK_ONWAKEUP) {
+	if (hook == APTHOOK_ONSUSPEND || hook == APTHOOK_ONSLEEP || hook == APTHOOK_ONEXIT) {
+		ledOff();                       // the LED is the system's again
+		ui.ledChanged = 1;              // shown again when we are back
+	}
+	if (hook == APTHOOK_ONSUSPEND || hook == APTHOOK_ONSLEEP || hook == APTHOOK_ONEXIT || hook == APTHOOK_ONWAKEUP) {
+		setDim(false);                  // the HOME menu gets the user's brightness
 		if (lcdAvailable) GSPLCD_PowerOnBacklight(GSPLCD_SCREEN_BOTH);
-		backlightOn = true;
+		topLit = botLit = true;
 	}
 	if (hook == APTHOOK_ONRESTORE || hook == APTHOOK_ONWAKEUP) {
 		backlightResync = true;
@@ -230,14 +298,28 @@ static void blitRect(gfxScreen_t screen, gfx3dSide_t side, const u8 *src, int w,
 // changed is copied to the LCD (a slot tap or a button press is a few
 // thousand pixels instead of 76800).
 // Returns true if anything was drawn.
-static bool redraw(u64 now, bool force)
+static bool redraw(u64 now, bool force, bool topOn, bool botOn)
 {
 	static u64 lastTop = 0, lastBot = 0;
-	bool top = ui.dirtyTop && (force || now - lastTop >= TOP_FRAME_MS);
-	bool bot = ui.dirtyBot && (force || now - lastBot >= BOT_FRAME_MS);
+	static bool needTop = true, needBot = true;
+	// ui.c's dirty flags say what changed: dirtyTop = map / overview content
+	// (STATE, chunks), dirtyBot = inventory and touch UI. Each change is taken
+	// once and sent to the screens that show it: the inventory on the top
+	// screen follows the inventory changes, the map on the bottom one follows
+	// the map changes. A screen that is not drawn (off) keeps its own flag
+	// without passing it on, so nothing bounces between the two.
+	bool topInv = ui_top_shows_inventory(&ui), botMap = ui_bottom_shows_map(&ui);
+	if (ui.dirtyTop) needTop = true;
+	if (ui.dirtyBot) needBot = true;
+	if (ui.dirtyBot && topInv) needTop = true;
+	if (ui.dirtyTop && botMap) needBot = true;
+	ui.dirtyTop = ui.dirtyBot = 0;
+	u64 botFrame = botMap ? TOP_FRAME_MS : BOT_FRAME_MS;
+	bool top = topOn && needTop && (force || now - lastTop >= TOP_FRAME_MS);
+	bool bot = botOn && needBot && (force || now - lastBot >= botFrame);
 	if (top) {
 		bool stereo = stereoQ > 0;
-		ui.dirtyTop = 0;
+		needTop = false;
 		lastTop = now;
 		if (gfxIs3D() != stereo) gfxSet3D(stereo);   // slider at 0: barrier off
 		if (stereo) {
@@ -258,7 +340,7 @@ static bool redraw(u64 now, bool force)
 		int x0 = 0, y0 = 0, x1 = UI_BOT_W - 1, y1 = UI_BOT_H - 1;
 		bool full = !botShownValid;
 		botShownValid = true;
-		ui.dirtyBot = 0;
+		needBot = false;
 		lastBot = now;
 		ui_draw_bottom(&ui, botBuf);
 		if (full || ui_diff_rect(botBuf, botShown, UI_BOT_W, UI_BOT_H, &x0, &y0, &x1, &y1)) {
@@ -300,7 +382,7 @@ static u8 readBattery(bool ptmuOk)
 static void fatal(const char *line1, const char *line2)
 {
 	ui_set_error(&ui, line1, line2);
-	redraw(osGetTime(), true);
+	redraw(osGetTime(), true, true, true);
 	while (aptMainLoop()) {
 		hidScanInput();
 		if (hidKeysDown() & KEY_START) break;
@@ -326,7 +408,7 @@ static void clearActions(void)
 	actionHead = actionCount = actionCopies = 0;
 }
 
-// Queues an action. text/textLen are only used for UI_ACT_MENU_TEXT.
+// Queues an action. text/textLen: UI_ACT_MENU_TEXT, UI_ACT_CHAT, UI_ACT_WAYPOINT.
 // If the queue is full the newest waiting action is replaced (during a drag
 // the latest value is the one that matters).
 static void queueAction(const UiAction *act, const char *text, int textLen)
@@ -334,7 +416,7 @@ static void queueAction(const UiAction *act, const char *text, int textLen)
 	int pos = actionCount < MAX_PENDING ? actionCount++ : MAX_PENDING - 1;
 	PendingAction *slot = &actionQ[(actionHead + pos) % MAX_PENDING];
 	if (++actionSeq == 0) actionSeq = 1;
-	slot->len = (u8)ui_build_action(slot->pkt, actionSeq, act, text, textLen);
+	slot->len = (u8)ui_build_action(slot->pkt, actionSeq, act, text, textLen, ui.pcVersion);
 }
 
 // Sends the copies of the oldest action (same seq, at 0 / 30 / 150 ms so that
@@ -370,7 +452,10 @@ static int utf8Fit(const char *t, int maxBytes)
 // AND the text was changed: the prefilled text can be a lossy copy of the real
 // value (cut to fit, unknown characters replaced), and sending it back
 // untouched would overwrite the real one.
-static bool runKeyboard(const InputState *in, const char *initial, const char *hint, int maxBytes, char *out, size_t outSize)
+// needChange = false: OK with the prefilled text unchanged counts too (a new
+// waypoint's suggested name). numpad: digits and '.' only (an IP address).
+static bool runKeyboard(const InputState *in, const char *initial, const char *hint, int maxBytes, char *out, size_t outSize,
+	bool needChange, bool numpad)
 {
 	InputState held = *in;
 	u8 pkt[INPUT_LEN];
@@ -379,10 +464,11 @@ static bool runKeyboard(const InputState *in, const char *initial, const char *h
 	held.touchX = held.touchY = 0;
 	held.soft = UI_SOFT_KEYBOARD;
 	buildInput(pkt, &held);
-	for (int i = 0; i < 3; i++) {
+	for (int i = 0; connected && sock >= 0 && i < 3; i++) {
 		sendto(sock, pkt, sizeof(pkt), 0, (const struct sockaddr *)&pc, sizeof(pc));
 		svcSleepThread(15000000LL);
 	}
+	setDim(false);
 
 	// The applet takes over both screens: hand them over lit and in 2D.
 	setBacklight(true);
@@ -400,7 +486,8 @@ static bool runKeyboard(const InputState *in, const char *initial, const char *h
 	init[n] = 0;
 
 	SwkbdState kb;
-	swkbdInit(&kb, SWKBD_TYPE_NORMAL, 2, maxBytes);   // (counts characters; the bytes are cut to fit afterwards)
+	swkbdInit(&kb, numpad ? SWKBD_TYPE_NUMPAD : SWKBD_TYPE_NORMAL, 2, maxBytes);   // (counts characters; the bytes are cut to fit afterwards)
+	if (numpad) swkbdSetNumpadKeys(&kb, '.', 0);
 	swkbdSetInitialText(&kb, init);
 	if (hint && hint[0]) swkbdSetHintText(&kb, hint);
 	out[0] = 0;
@@ -413,7 +500,7 @@ static bool runKeyboard(const InputState *in, const char *initial, const char *h
 	botShownValid = false;
 	backlightResync = true;
 	ui.dirtyTop = ui.dirtyBot = 1;
-	return button == SWKBD_BUTTON_CONFIRM && strcmp(out, init) != 0;
+	return button == SWKBD_BUTTON_CONFIRM && (!needChange || strcmp(out, init) != 0);
 }
 
 // (Re)creates the UDP socket on port 8889, non-blocking.
@@ -462,6 +549,7 @@ static void connectTo(const UiCand *c, u64 now, u32 keys, bool fromChooser)
 	lastActivity = now;
 	clearActions();
 	ui_set_mode(&ui, mode);
+	ui_set_pc_version(&ui, c->version);
 	// drop font/skin/icons of another pack, load what the SD card has for this one
 	if (mode == UI_MODE_CONNECTED) cache_switch(&cache, &ui, c->assets, (u32)now);
 	if (fromChooser) {
@@ -494,11 +582,12 @@ static void receivePackets(u64 now)
 		bool fromPc = connected && from.sin_addr.s_addr == pc.sin_addr.s_addr;
 		u32 assets = 0;
 		u16 code = UI_PAIR_NONE;
-		int hello = ui_parse_hello(rx, n, &assets, &code);
+		u8 version = 0;
+		int hello = ui_parse_hello(rx, n, &assets, &code, &version);
 		if (hello && !connected) {
-			// 4 bytes = legacy keyboard/mouse script, 5+ = the mod; 9+ bytes carry
-			// the assets id, 11+ the pair code
-			ui_disc_hello(&ui, from.sin_addr.s_addr, from.sin_port, hello == 1, assets, code, (u32)now);
+			// 4 bytes = legacy keyboard/mouse script, 5+ = the mod (byte 4 = its
+			// protocol version); 9+ bytes carry the assets id, 11+ the pair code
+			ui_disc_hello(&ui, from.sin_addr.s_addr, from.sin_port, hello == 1, assets, code, version, (u32)now);
 		} else if (hello) {
 			if (!fromPc) continue;
 			int mode = hello == 2 ? UI_MODE_CONNECTED : UI_MODE_LEGACY;
@@ -511,6 +600,7 @@ static void receivePackets(u64 now)
 				clearActions();
 				ui_set_mode(&ui, mode);
 			}
+			if (mode == UI_MODE_CONNECTED) ui_set_pc_version(&ui, version);
 			// new assets id: drop font/skin/icons, load what the SD card has (no-op if unchanged)
 			if (mode == UI_MODE_CONNECTED) cache_switch(&cache, &ui, assets, (u32)now);
 		} else if (fromPc && ui.mode == UI_MODE_CONNECTED) {
@@ -563,6 +653,86 @@ static void runDiscovery(u64 now, u32 keys)
 	}
 }
 
+// ---- the PC's address typed on the 3DS (for networks that block discovery) ----
+static struct sockaddr_in findAddr;            // sin_addr 0 = none
+
+static void setFindAddr(const char *text)
+{
+	struct in_addr a;
+	memset(&findAddr, 0, sizeof(findAddr));
+	if (!text[0] || !inet_aton(text, &a)) {
+		ui_set_pc_addr(&ui, "");
+		return;
+	}
+	findAddr.sin_family = AF_INET;
+	findAddr.sin_port = htons(FIND_PORT);
+	findAddr.sin_addr = a;
+	ui_set_pc_addr(&ui, inet_ntoa(a));
+}
+
+static void loadPcAddr(void)
+{
+	char line[32] = "";
+	FILE *f = fopen(PCADDR_FILE, "r");
+	if (!f) return;
+	if (fgets(line, sizeof(line), f)) line[strcspn(line, "\r\n ")] = 0;
+	fclose(f);
+	setFindAddr(line);
+}
+
+// "Enter PC address" on the waiting screen's help. An empty entry forgets it.
+static void askPcAddress(const InputState *in)
+{
+	char typed[64];
+	if (!runKeyboard(in, ui.pcAddr, "The PC's IP address, e.g. 192.168.1.20", 15, typed, sizeof(typed), false, true)) return;
+	setFindAddr(typed);
+	if (ui.pcAddr[0]) {
+		mkdir("sdmc:/3ds", 0777);
+		mkdir("sdmc:/3ds/controlcraft3ds", 0777);
+		FILE *f = fopen(PCADDR_FILE, "w");
+		if (f) {
+			fprintf(f, "%s\n", ui.pcAddr);
+			fclose(f);
+		}
+	} else {
+		remove(PCADDR_FILE);
+	}
+}
+
+// ---- the notification LED: a flash per hit, the effects' colours meanwhile ----
+static void serviceLed(u64 now)
+{
+	static u64 flashUntil = 0;
+	static bool flashing = false;
+	int mode = ui.mode == UI_MODE_CONNECTED && !ui.saver ? ui.set.led : UI_LED_OFF;
+	LedPattern p;
+	if (ui.ledFlash) {
+		ui.ledFlash = 0;
+		if (mode != UI_LED_OFF) {
+			led_flash(&p, ui.hurtRgb);
+			ledSend(&p);
+			flashing = true;
+			flashUntil = now + LED_FLASH_MS;
+			return;
+		}
+	}
+	static int lastMode = -1;
+	if (mode != lastMode) {
+		lastMode = mode;
+		ui.ledChanged = 1;
+	}
+	if (flashing && now < flashUntil) return;
+	if (flashing) {
+		flashing = false;
+		ui.ledChanged = 1;
+	}
+	if (!ui.ledChanged) return;
+	ui.ledChanged = 0;
+	if (mode == UI_LED_ALL) led_cycle(&p, (const uint8_t (*)[3])ui.effects, ui.nEffects);
+	else led_off(&p);
+	ledSend(&p);
+}
+
 int main(void)
 {
 	gfxInitDefault();               // both screens GSP_BGR8_OES
@@ -587,7 +757,7 @@ int main(void)
 	battery = readBattery(ptmuOk);
 	ui_set_battery(&ui, battery);
 
-	redraw(osGetTime(), true);
+	redraw(osGetTime(), true, true, true);
 
 	u32 *socBuf = (u32 *)memalign(0x1000, SOC_BUFSIZE);
 	if (!socBuf || R_FAILED(socInit(socBuf, SOC_BUFSIZE))) {
@@ -610,6 +780,12 @@ int main(void)
 	}
 
 	lcdAvailable = R_SUCCEEDED(gspLcdInit());
+	if (lcdAvailable) {
+		if (R_FAILED(GSPLCD_GetBrightness(GSPLCD_SCREEN_TOP, &brightTop))) brightTop = 0;
+		if (R_FAILED(GSPLCD_GetBrightness(GSPLCD_SCREEN_BOTTOM, &brightBot))) brightBot = 0;
+	}
+	if (R_FAILED(srvGetServiceHandle(&ptmSysm, "ptm:sysm"))) ptmSysm = 0;   // no LED then
+	loadPcAddr();
 	aptHookCookie aptCookie;
 	aptHook(&aptCookie, aptCallback, NULL);
 
@@ -626,6 +802,9 @@ int main(void)
 	memset(&sent, 0, sizeof(sent));
 
 	bool wasSaver = false;
+	bool touchWasDown = false;
+	u64 lastTouch = lastActivity, peekUntil = 0, lastFind = 0;
+	int idleLevel = 0;                          // 0 normal, 1 dimmed, 2 screens off
 
 	while (aptMainLoop()) {
 		hidScanInput();
@@ -665,6 +844,29 @@ int main(void)
 
 		if (connected && now - lastHello > HELLO_TIMEOUT_MS) disconnect(now);
 		if (!connected) runDiscovery(now, keys);
+		if (!connected && ui.mode == UI_MODE_WAITING) {
+			// No game heard for a while: the help screen offers to type the PC's address.
+			touchPosition tp;
+			hidTouchRead(&tp);
+			// the touch that lights a dark waiting screen only lights it
+			if ((keys & KEY_TOUCH) && now - lastActivity >= WAIT_DARK_MS) ui.touchWas = 1;
+			if (ui_waiting_touch(&ui, (keys & KEY_TOUCH) != 0, tp.px, tp.py)) {
+				askPcAddress(&in);
+				now = osGetTime();
+				lastActivity = now;
+				lastFind = 0;
+				hidScanInput();
+				keys = hidKeysHeld();
+				ui.touchWas = 1;                // the stylus must lift first
+			}
+			// ... and asks that PC to say hello to us directly (port 8890)
+			// (once a second at first, then every 10 s so a PC that is off does not keep the radio busy)
+			u64 findEvery = now - lastActivity < FIND_FAST_MS ? FIND_MS : FIND_SLOW_MS;
+			if (findAddr.sin_addr.s_addr && sock >= 0 && now - lastFind >= findEvery) {
+				lastFind = now;
+				sendto(sock, "3DSF", 4, 0, (const struct sockaddr *)&findAddr, sizeof(findAddr));
+			}
+		}
 
 		suppressKeys &= keys;               // released once = reported again from the next press
 		keys &= ~suppressKeys;
@@ -683,6 +885,15 @@ int main(void)
 			// ---- touch UI (mod only) ----
 			if (mod) {
 				UiAction act;
+				// A touch while the screens are off (idle) or on a bottom screen set
+				// to Off only lights them: it does nothing else.
+				bool botDark = ui_screen_dark(&ui, 0);
+				if (touching && !touchWasDown && (idleLevel == 2 || (botDark && now >= peekUntil))) ui_ignore_touch(&ui);
+				if (touching) {
+					lastTouch = now;
+					if (botDark) peekUntil = now + PEEK_MS;
+				}
+				touchWasDown = touching;
 				ui_touch(&ui, touching, touch.px, touch.py, &act);
 				if (act.type != UI_ACT_NONE) queueAction(&act, NULL, 0);
 
@@ -690,15 +901,43 @@ int main(void)
 
 				// The Chat button: type a line (or a /command) with the system keyboard.
 				if (ui_take_chat_request(&ui)) {
-					bool ok = runKeyboard(&in, "", "Chat or /command", UI_CHAT_MAX_TEXT, typed, sizeof(typed));
+					bool ok = runKeyboard(&in, "", "Chat or /command", UI_CHAT_MAX_TEXT, typed, sizeof(typed), true, false);
 					now = osGetTime();
 					lastHello = now;            // we were blocked; the PC was told (bit3)
 					lastSend = 0;
+					lastTouch = now;            // typing was use: no dim / dark on return
 					ui_keyboard_done(&ui, now);
 					int len = utf8Fit(typed, UI_CHAT_MAX_TEXT);
 					if (ok && len > 0) {        // cancelled or empty: nothing is sent
-						UiAction chat = {UI_ACT_CHAT, 0, 0, 0};
+						UiAction chat = {.type = UI_ACT_CHAT};
 						queueAction(&chat, typed, len);
+					}
+					hidScanInput();
+					keys = hidKeysHeld() & ~(u32)KEY_TOUCH;
+					touching = false;
+				}
+
+				// A quick command from the list: sent like a typed chat line.
+				const char *cmdText;
+				int cmdLen;
+				if (ui_take_command(&ui, &cmdText, &cmdLen)) {
+					UiAction chat = {.type = UI_ACT_CHAT};
+					queueAction(&chat, cmdText, cmdLen);
+				}
+
+				// Held on the bottom-screen map: a new waypoint there, named on the keyboard.
+				int32_t wpX, wpZ;
+				if (ui_take_waypoint_request(&ui, &wpX, &wpZ)) {
+					bool ok = runKeyboard(&in, "Waypoint", "Waypoint name", UI_WP_MAX_NAME, typed, sizeof(typed), false, false);
+					now = osGetTime();
+					lastHello = now;
+					lastSend = 0;
+					lastTouch = now;
+					ui_keyboard_done(&ui, now);
+					int len = utf8Fit(typed, UI_WP_MAX_NAME);
+					if (ok && len > 0) {
+						UiAction wp = {.type = UI_ACT_WAYPOINT, .x = wpX, .z = wpZ};
+						queueAction(&wp, typed, len);
 					}
 					hidScanInput();
 					keys = hidKeysHeld() & ~(u32)KEY_TOUCH;
@@ -710,13 +949,14 @@ int main(void)
 				u16 kbLayout;
 				const char *kbText, *kbTitle;
 				if (ui_take_keyboard_request(&ui, &kbItem, &kbLayout, &kbText, &kbTitle)) {
-					bool ok = runKeyboard(&in, kbText, kbTitle, UI_KB_MAX_TEXT, typed, sizeof(typed));
+					bool ok = runKeyboard(&in, kbText, kbTitle, UI_KB_MAX_TEXT, typed, sizeof(typed), true, false);
 					now = osGetTime();
 					lastHello = now;            // we were blocked; the PC was told (bit3)
 					lastSend = 0;               // report "keyboard closed" right away
+					lastTouch = now;
 					ui_keyboard_done(&ui, now);
 					if (ok) {
-						UiAction textAct = {UI_ACT_MENU_TEXT, (u8)kbItem, 0, kbLayout};
+						UiAction textAct = {.type = UI_ACT_MENU_TEXT, .a = (u8)kbItem, .item = (u16)kbItem, .layout = kbLayout};
 						queueAction(&textAct, typed, utf8Fit(typed, UI_KB_MAX_TEXT));
 					}
 					hidScanInput();             // forget buttons pressed inside the applet
@@ -737,6 +977,8 @@ int main(void)
 			in.touchX  = touching && !mod ? touch.px : 0;
 			in.touchY  = touching && !mod ? touch.py : 0;
 			in.soft    = mod ? ui_soft_bits(&ui) : 0;   // incl. bit2 = battery saver
+			// both screens dark (as last set): the PC can stop the map and inventory streams
+			if (mod && lcdAvailable && !topLit && !botLit && !ui.saver) in.soft |= UI_SOFT_DARK;
 			in.battery = battery;
 
 			bool changed = differs(&in, &sent);
@@ -775,27 +1017,47 @@ int main(void)
 		// entering battery saver flush regardless.)
 		if (!active) cache_tick(&cache, &ui, (u32)now);
 
+		// ---- idle: dim, then dark, when the touch screen is not used ----
+		// (a menu or container opening, or a hit, counts as use: ui.c says so)
+		if (ui_take_wake(&ui)) lastTouch = now;
+		if (ui.mode != UI_MODE_CONNECTED || ui.saver) lastTouch = now;
+		{
+			u64 idle = now - lastTouch;
+			int lvl = 0;
+			if (ui.set.offSec && idle >= (u64)ui.set.offSec * 1000) lvl = 2;
+			else if (ui.set.dimSec && idle >= (u64)ui.set.dimSec * 1000) lvl = 1;
+			if (lvl == 2 && idleLevel != 2) touchWasDown = false;   // the next touch is a fresh one
+			idleLevel = lvl;
+		}
+		setDim(idleLevel == 1);
+		serviceLed(now);
+
 		// ---- backlight + drawing ----
 		bool wantLight = true;
-		if (ui.mode == UI_MODE_CONNECTED) wantLight = !ui.saver;
+		if (ui.mode == UI_MODE_CONNECTED) wantLight = !ui.saver && idleLevel < 2;
 		else if (ui.mode == UI_MODE_LEGACY) wantLight = now - connectedAt < LEGACY_SCREEN_MS;
 		else if (ui.mode == UI_MODE_WAITING) wantLight = now - lastActivity < WAIT_DARK_MS;
 		if (!lcdAvailable) wantLight = true;   // cannot switch them: keep drawing
+		// a screen set to Off stays dark (the bottom one lights for a while when touched)
+		bool wantTop = wantLight && (!lcdAvailable || !ui_screen_dark(&ui, 1));
+		bool wantBot = wantLight && (!lcdAvailable || !ui_screen_dark(&ui, 0) || now < peekUntil);
 
-		if (wantLight) {
-			if (!backlightOn) ui.dirtyTop = ui.dirtyBot = 1;   // drawing was skipped
+		if (wantTop || wantBot) {
+			if (wantTop && !topLit) ui.dirtyTop = 1;   // drawing was skipped
+			if (wantBot && !botLit) ui.dirtyBot = 1;
 			updateStereo();
 			// A redraw can take tens of ms: empty the socket again right after
 			// it so a burst of chunk packets does not overflow the receive buffer.
-			if (redraw(now, false)) receivePackets(osGetTime());
-		} else if (gfxIs3D()) {
+			if (redraw(now, false, wantTop, wantBot)) receivePackets(osGetTime());
+		}
+		if (!wantTop && gfxIs3D()) {
 			// screens dark: draw nothing, and do not leave the 3D barrier powered
 			gfxSet3D(false);
 			gfxScreenSwapBuffers(GFX_TOP, false);
 			stereoQ = 0;
 			ui.dirtyTop = 1;
 		}
-		setBacklight(wantLight);
+		setBacklights(wantTop, wantBot);
 
 		// entering battery saver: a good moment to save, the screens are off anyway
 		if (ui.saver && !wasSaver) cache_flush(&cache, &ui);
@@ -809,6 +1071,9 @@ int main(void)
 
 	sendNeutral(8000000LL);             // nothing stays pressed on the PC
 	aptUnhook(&aptCookie);
+	ledOff();
+	if (ptmSysm) svcCloseHandle(ptmSysm);
+	setDim(false);
 	cache_flush(&cache, &ui);
 	backlightResync = true;
 	setBacklight(true);

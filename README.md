@@ -10,7 +10,11 @@ real controller. No drivers, nothing installed system-wide on the PC.
 - **Bottom screen:** your inventory. Tap to move, select and drop items.
 - **Menus:** whenever a Minecraft menu is open (title screen, world and server lists, options, pause menu, menus from other mods) it appears on the 3DS as touch buttons, with an overview on the top screen that floats in 3D. The title screen shows your resource pack's Minecraft logo and the splash text in 3D instead. Text boxes (server address, world name) open the 3DS keyboard.
 - **Matches your resource pack:** font, buttons, slots, tooltips, hearts and item icons come from the packs you have loaded, and are kept on the SD card so each pack is only transferred once.
-- **Battery saver:** one tap turns both screens off and leaves a pure controller.
+- **Chests and other containers by touch:** tap a stack to move it across, drag it to a slot, drag it off the panel to throw it; "Take all", "Store all" and "Store same" for chests, shulker boxes, hoppers and dispensers.
+- **Status light:** the 3DS notification LED flashes in the colour of the damage you take (fire orange, drowning blue, fall yellow...) and glows in the colours of your status effects.
+- **Waypoints** from [Xaero's Minimap](https://modrinth.com/mod/xaeros-minimap) (optional) appear on the 3DS map; with the map on the bottom screen, press and hold a spot to make one there.
+- **Battery saver:** one tap turns both screens off and leaves a pure controller. The screens also dim after 30 s and turn off after 60 s without a touch; a tap wakes them.
+- **Your choice of layout** in the mod's settings (Mod Menu, or Controlify's settings): what each screen shows (map, inventory or off), a left-handed layout, coordinates on the map, the LED, the screen timers and up to 8 quick commands behind the Chat button.
 
 > Not tested on real hardware yet at the time of the first release: the PC side
 > is verified end to end against a simulated 3DS, and the 3DS screens are
@@ -23,6 +27,7 @@ real controller. No drivers, nothing installed system-wide on the PC.
 | Handheld | New Nintendo 3DS / 3DS XL / 2DS XL with custom firmware (Luma3DS) and the Homebrew Launcher. An old 3DS works without C-stick, ZL and ZR. |
 | Game | Minecraft: Java Edition **26.3** with [Fabric Loader](https://fabricmc.net/use/) 0.19 or newer |
 | Required mods | **[Controlify](https://modrinth.com/mod/controlify) 3.5.x** (and its own requirement, YetAnotherConfigLib) and **[Fabric API](https://modrinth.com/mod/fabric-api)** |
+| Optional mods | [Mod Menu](https://modrinth.com/mod/modmenu) (a settings button for this mod) and [Xaero's Minimap](https://modrinth.com/mod/xaeros-minimap) (waypoints) |
 | Network | PC and 3DS on the same Wi-Fi network |
 
 ## Install
@@ -32,7 +37,7 @@ Download the files from the [latest release](../../releases/latest).
 **PC**
 
 1. Install Fabric Loader, Fabric API and Controlify for Minecraft 26.3 if you have not already.
-2. Put `controlcraft3ds-1.3.0.jar` in your `.minecraft/mods` folder.
+2. Put `controlcraft3ds-1.4.0.jar` in your `.minecraft/mods` folder.
 
 **3DS** (either way)
 
@@ -53,8 +58,10 @@ Download the files from the [latest release](../../releases/latest).
 4. Hold START + SELECT on the 3DS to quit.
 
 If they do not find each other (some routers block broadcasts between devices),
-type the address shown on the 3DS into `.minecraft/config/threedspad.properties`
-as `ip=192.168.x.x` and restart the game. (The `pair` line in that file is the
+the 3DS offers help after 20 s: tap it and type the PC's address (shown by
+`ipconfig` on Windows); the 3DS remembers it. Or type the address shown on the
+3DS into the mod's settings ("Connection") or into
+`.minecraft/config/threedspad.properties` as `ip=192.168.x.x` and restart the game. (The `pair` line in that file is the
 game's pairing shapes; delete it to get new ones.) The first time, Windows may ask
 whether Java may use the network: allow it for private networks.
 
@@ -76,7 +83,7 @@ These are the defaults. The face buttons sit where they do on a PlayStation 4 co
 | START | Pause |
 | SELECT | Nothing by default (free to bind) |
 | Touch "Perspective", "Swap hands" | Change perspective / swap hands (they stand in for stick clicks) |
-| Touch "Chat" | Opens the 3DS keyboard; OK sends the line as chat (start it with / for a command) |
+| Touch "Chat" | Opens the 3DS keyboard; OK sends the line as chat (start it with / for a command). With quick commands set, it opens a list: "Chat..." or one tap per command |
 | Drag an item to another slot | Moves it there (swaps if the slot is taken) |
 | Touch "Drop" | Drops one of the selected item; hold to keep dropping, faster the longer you hold |
 | Drag an item to "Drop" | Drops the whole stack |
@@ -87,8 +94,35 @@ These are the defaults. The face buttons sit where they do on a PlayStation 4 co
 | In menus: tap a world or server | Selects it; tap it again to join |
 | In menus: drag | Scrolls; on a slider, moves it |
 | In menus: tap a text box | Opens the 3DS keyboard |
+| Chest / furnace / other container: tap a stack | Moves it to the other side (like shift-click) |
+| Container: drag a stack to a slot | Moves it there (swaps if the slot is taken) |
+| Container: drag a stack off the panel | Throws the whole stack |
+| Chest: "Take all" / "Store all" / "Store same" | Empties the chest into your inventory / puts your main inventory (not the hotbar) in / puts in only items the chest already holds |
+| Map on the bottom screen: press and hold a spot | Makes a Xaero's Minimap waypoint there (name it on the keyboard) |
+| Any touch while the screens are dimmed or off | Wakes them (a touch on dark screens does nothing else) |
 
-Sneak is a toggle and sprint is held, whatever Controlify's own "toggle sneak / toggle sprint" switches say. To let those switches decide instead, add `toggles=controlify` to `config/threedspad.properties`.
+Sneak is a toggle and sprint is held, whatever Controlify's own "toggle sneak / toggle sprint" switches say. To let those switches decide instead, turn on "Use Controlify's toggle settings" in the mod's settings (Connection).
+
+## Settings
+
+Open them from Mod Menu (Mods > Controlcraft3DS > configure), or edit
+`.minecraft/config/threedspad.properties`. Changes reach the 3DS as soon as you save.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| Top screen | Map | Map, Inventory (look only) or Off (backlight off) while in a world |
+| Bottom screen | Inventory | Inventory (touch controls), Map (press and hold makes a waypoint) or Off (a touch lights it for 10 s) |
+| Left-handed layout | Off | The touch buttons and the inventory swap sides |
+| Coordinates | On | X / Y / Z and N / E / S / W on the map |
+| Waypoints | On | Xaero's Minimap waypoints on the map, and making them from the 3DS |
+| Dim after / Turn off after | 30 s / 60 s | Time without touching the touch screen (0 = never). A menu, chest or hit counts as use |
+| Notification light | Hurt + effects | Off; flash in the damage type's colour when hurt; or that plus the colours of your status effects |
+| Quick commands | none | Up to 8, each `Label \| text` or just `text`; a text starting with `/` is a command |
+| 3DS address | empty | Only for networks that block discovery (applies after a restart) |
+| Use Controlify's toggle settings | Off | See above |
+
+The Connection page also shows this PC's address, to type on the 3DS when it
+offers "Enter PC address" (after 20 s without finding a game).
 
 ## Things to know
 
@@ -99,8 +133,9 @@ Sneak is a toggle and sprint is held, whatever Controlify's own "toggle sneak / 
 - Item icons are built from texture files. Full blocks are drawn as cubes; a few
   specially rendered items (banners, heads, shields, beds...) get a plain stand-in.
 - **More than one game on the network:** every game has its own three coloured shapes (red, green, blue or yellow circles, squares and triangles). If the 3DS finds several games it lists their shapes, and each of those games shows its own on screen: tap the row that matches. The 3DS remembers your choice and goes straight to that game next time; hold L + R while it is searching to choose again. A second 3DS only sees games that do not have a 3DS yet. With a single game nothing is asked.
-- Inventory taps are ignored while another container (chest, crafting table) is open.
-- Very long lists (more than about 90 entries, such as every key binding) are cut off on the 3DS; use the controller to reach the rest.
+- While a container is open the bottom screen shows it instead of the inventory, at the same scale as on the PC.
+- Menus of up to 400 entries are mirrored (96 with a 3DS app older than 1.4.0).
+- The settings take effect on the 3DS as soon as you save them; there is nothing to set on the 3DS itself.
 - The 3DS keeps up to 8 resource-pack sets in `sdmc:/3ds/controlcraft3ds/packs/` and replaces the least recently used one by itself.
 - For the longest battery life: lower the 3DS brightness, keep the 3D slider down, and use battery saver when you do not need the screens. The app never enables the New 3DS's faster CPU mode.
 
@@ -113,15 +148,18 @@ Windows game (run `Start-3DSPad.bat`). It needs no mod, and gives no map or inve
 
 **Mod** (Java 25 JDK; Gradle downloads itself). The mod compiles against
 Controlify, which is not redistributed here: download
-`controlify-3.5.3+mc26.3-universal.jar` and
-`yet_another_config_lib_v3-3.9.7+26.3-fabric.jar` into `mod/libs/` first.
+`controlify-3.5.3+mc26.3-universal.jar`,
+`yet_another_config_lib_v3-3.9.7+26.3-fabric.jar` and `modmenu-21.0.2.jar`
+into `mod/libs/` first. Xaero's Minimap is only reached by reflection at run
+time and is not needed to build.
 
     cd mod
     gradlew build
 
-The built mod is `mod/build/libs/controlcraft3ds-1.3.0.jar`. `gradlew runClientGameTest` launches the game with a simulated 3DS and checks
+The built mod is `mod/build/libs/controlcraft3ds-1.4.0.jar`. `gradlew runClientGameTest` launches the game with a simulated 3DS and checks
 the whole PC side: link, Controlify controller, glyphs, bindings, map,
-inventory, icons, touch actions, menus, text entry, joining a world and the skin.
+inventory, icons, touch actions, menus, text entry, joining a world, the skin,
+settings, the status light, a chest by touch, a 150-entry menu and the find packet.
 
 **3DS app** (devkitPro with devkitARM, libctru and 3dstools):
 
