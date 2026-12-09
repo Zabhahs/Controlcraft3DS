@@ -67,7 +67,7 @@ public class PadLinkTest implements FabricClientGameTest {
 				report.add("glyph map loaded for type: " + context.computeOnClient(c ->
 						Controlify.instance().inputFontMapper().getMappings(ControlifyBridge.TYPE).namespace()));
 				for (String bind : new String[] {"attack", "use", "jump", "sneak", "sprint", "next_slot", "prev_slot", "drop", "inventory",
-						"change_perspective", "pick_block", "swap_hands", "open_chat", "radial_menu", "pause", "gui_press", "gui_back",
+						"change_perspective", "pick_block", "swap_hands", "open_chat", "show_player_list", "radial_menu", "pause", "gui_press", "gui_back",
 						"inv_select", "drop_inventory", "vmouse_lclick"}) {
 					report.add("bind " + bind + " -> " + context.computeOnClient(c -> {
 						var binding = controller().input().orElseThrow()

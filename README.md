@@ -72,7 +72,7 @@ These are the defaults. The face buttons sit where they do on a PlayStation 4 co
 | R / L | Attack-destroy / use item-place block |
 | ZR / ZL | Next / previous hotbar slot |
 | D-pad down | Sneak (press once to sneak, again to stand up) |
-| D-pad right / left / up | Chat / pick block / radial menu |
+| D-pad right / left / up | Player list (hold) / pick block / radial menu |
 | START | Pause |
 | SELECT | Nothing by default (free to bind) |
 | Touch "Perspective", "Swap hands" | Change perspective / swap hands (they stand in for stick clicks) |
