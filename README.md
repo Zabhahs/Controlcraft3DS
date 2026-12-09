@@ -175,6 +175,13 @@ the model, bannertool for the container and audio) was done by hand and is
 not scripted, so rerunning the model script does not change the banner in
 the `.cia`.
 
+**Releases** are published by `.github/workflows/release.yml`: when `main`
+holds a version (`UI_APP_VERSION` in `3ds/source/ui.h`, equal to `version` in
+`mod/gradle.properties`) that has no release yet, it builds the `.3dsx`, the
+`.cia` and the mod jar and publishes them as the latest release, with that
+version's `CHANGELOG.md` section as the notes. So a release is: bump both
+versions, add the changelog section, merge.
+
 `PROTOCOL.md` documents the UDP protocol between the two halves.
 
 ### Controlify versions

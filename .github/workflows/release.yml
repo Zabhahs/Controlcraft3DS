@@ -1,0 +1,114 @@
+# Builds the 3DS app (.3dsx + .cia) and the mod, and publishes them as the
+# latest GitHub release, whenever main holds a version that has no release yet.
+# The version comes from 3ds/source/ui.h (UI_APP_VERSION) and must match
+# mod/gradle.properties; the notes come from that version's CHANGELOG.md section.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          app=$(sed -n 's/^#define UI_APP_VERSION "\([0-9.]*\)".*/\1/p' 3ds/source/ui.h)
+          mod=$(sed -n 's/^version=//p' mod/gradle.properties)
+          echo "3DS app $app, mod $mod"
+          [ -n "$app" ] && [ "$app" = "$mod" ] || { echo "::error::UI_APP_VERSION ($app) and mod version ($mod) differ"; exit 1; }
+          echo "version=$app" >> "$GITHUB_OUTPUT"
+          if gh release view "v$app" >/dev/null 2>&1; then
+            echo "v$app is already released: nothing to do"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # ---- 3DS app: devkitPro's own toolchain image ----
+      - name: Build the 3DS app
+        if: steps.version.outputs.skip != 'true'
+        run: |
+          docker run --rm -u "$(id -u):$(id -g)" -v "$PWD/3ds:/src" -w /src devkitpro/devkitarm:latest make
+          ls -l 3ds/3dspad.3dsx
+
+      - name: Build makerom
+        if: steps.version.outputs.skip != 'true'
+        run: |
+          # Project_CTR at a fixed commit (makerom 0.19); make_cia.sh corrects the
+          # title version that this makerom gets wrong.
+          git init -q "$RUNNER_TEMP/ctr"
+          cd "$RUNNER_TEMP/ctr"
+          git fetch -q --depth 1 https://github.com/3DSGuy/Project_CTR d52c2b0e788c2d085763d7c5dcc4b2edd9ffb7d8
+          git checkout -q FETCH_HEAD
+          cd makerom
+          make deps -j"$(nproc)" >/dev/null
+          make program -j"$(nproc)" >/dev/null
+          ./bin/makerom 2>&1 | head -1
+
+      - name: Build the CIA
+        if: steps.version.outputs.skip != 'true'
+        run: MAKEROM="$RUNNER_TEMP/ctr/makerom/bin/makerom" sh 3ds/tools/make_cia.sh
+
+      # ---- mod ----
+      - uses: actions/setup-java@v4
+        if: steps.version.outputs.skip != 'true'
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Fetch the mods the build compiles against
+        if: steps.version.outputs.skip != 'true'
+        working-directory: mod/libs
+        run: |
+          get() { curl -fsSL -o "$1" "$2" && echo "$3  $1" | sha512sum -c -; }
+          get controlify-3.5.3+mc26.3-universal.jar \
+            https://cdn.modrinth.com/data/DOUdJVEm/versions/fo76vL20/controlify-3.5.3%2Bmc26.3-universal.jar \
+            cd4e64a9621dff200329b249dc63fc4542ce554db16c75c4b04cfa7495bf84e1a4bca0f89a7a9d4d425f6b6f23c8df52ab8ce323ee18ae49c6cf24858697bbf7
+          get yet_another_config_lib_v3-3.9.7+26.3-fabric.jar \
+            https://cdn.modrinth.com/data/1eAoo2KR/versions/s9SjoFu1/yet_another_config_lib_v3-3.9.7%2B26.3-fabric.jar \
+            f3957028dd31cae78f08aee3e768f61bd12c4c8423257d357bc3c1a2172047c769d37901f99775c7ffff1e5ee794025dc72738b2869cab06f1c2811841d68b24
+          get modmenu-21.0.2.jar \
+            https://cdn.modrinth.com/data/mOgUt4GM/versions/Gu63yAGP/modmenu-21.0.2.jar \
+            981670d772d33c463f817d7c93b2197ff3aad482a891795c12ce1d58f9415df436844f6ac8ebad48c15ec450e52c35964dd303aef8bcd53ff773104e0760688d
+
+      - name: Build the mod
+        if: steps.version.outputs.skip != 'true'
+        working-directory: mod
+        run: ./gradlew build --no-daemon
+
+      # ---- release ----
+      - name: Publish
+        if: steps.version.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          mkdir -p out
+          cp 3ds/Controlcraft3DS.cia out/Controlcraft3DS.cia
+          cp 3ds/3dspad.3dsx out/Controlcraft3DS.3dsx
+          cp "mod/build/libs/controlcraft3ds-$VERSION.jar" out/
+          cp qr-latest.png out/Controlcraft3DS-cia-qr.png
+          {
+            echo "**PC:** put \`controlcraft3ds-$VERSION.jar\` in \`.minecraft/mods\` in place of the older Controlcraft3DS jar (needs Fabric API and Controlify; see the README)."
+            echo "**3DS:** install \`Controlcraft3DS.cia\` with FBI (it updates an installed copy), or copy \`Controlcraft3DS.3dsx\` to \`sdmc:/3ds/Controlcraft3DS/\`."
+            echo
+            # this version's CHANGELOG section, its ### headings as ##
+            awk -v v="## $VERSION" 'index($0, v) == 1 {on = 1; next} on && /^## / {exit} on' CHANGELOG.md | sed 's/^### /## /'
+          } > out/notes.md
+          cat out/notes.md
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "Controlcraft3DS $VERSION" \
+            --notes-file out/notes.md --latest \
+            out/Controlcraft3DS.cia out/Controlcraft3DS.3dsx "out/controlcraft3ds-$VERSION.jar" out/Controlcraft3DS-cia-qr.png
