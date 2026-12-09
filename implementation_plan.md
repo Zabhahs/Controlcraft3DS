@@ -3,13 +3,11 @@
 Target versions: mod 1.4.0, 3DS app 1.4.0, protocol 4. The 3DS app keeps accepting
 protocol 3 games, and the mod keeps accepting 1.3.x consoles (they ignore the new packets).
 
-## Open questions (answer before I start)
+## Decisions (answered)
 
-1. **Battery-saver timer: what counts as "unused"?**
-   - (a) No input at all (buttons, sticks, touch). The screens only dim when you put the 3DS down or go AFK.
-   - (b) No touch. The screens dim during normal play and any touch brings them back. Saves much more battery, but the map goes dark while you play.
-2. **Xaero waypoints: show them only, or also create them from the 3DS?** The plan assumes show only (read Xaero's waypoints and draw them on the map).
-3. **Health and food on the 3DS duplicate the PC HUD.** Should I add a mod-menu option to hide them (keeping them on by default), or leave them alone?
+1. **Idle = no touch.** The screens dim and turn off while you play with the buttons; any touch brings them back.
+2. **Xaero waypoints:** shown on the map, and created by press-and-hold on the map **when the map is on the bottom screen**.
+3. **Health and food:** left as they are.
 
 ## Feature summary
 
@@ -76,7 +74,7 @@ Options:
 
 ## F4. Idle dimming and screens off
 
-- After `dim` seconds idle (definition: open question 1), both screens drop to the lowest brightness
+- After `dim` seconds without a touch, both screens drop to the lowest brightness
   (`GSPLCD_SetBrightnessRaw`). After `off` seconds they turn off exactly like the existing battery
   saver (so the PC also stops sending screen data). Any input restores the user's brightness at once.
   The original brightness is read at start and restored on exit, HOME and sleep.
@@ -94,6 +92,9 @@ Options:
   It is sent on change and every 5 s.
 - The 3DS draws each waypoint as a coloured diamond with its initials. Off the map, it gets an edge arrow
   with the distance (the same code as players).
+- **Creating:** with the map on the bottom screen, press and hold a spot for 0.6 s → the 3DS keyboard asks for a
+  name (prefilled "Waypoint") → new action 8 sends x, z and the name → the mod adds it to Xaero's current
+  waypoint set (Y = the terrain height there, colour picked by Xaero's usual random colour) and saves it.
 - Risk: Xaero's internal classes change between versions and I cannot run Xaero here. I will
   code against its current public classes, and the gametest checks that the feature is skipped cleanly
   without it. It needs testing on your PC with Xaero installed.
@@ -189,7 +190,7 @@ Touch gestures (designed for speed):
 ## Protocol 4 (PROTOCOL.md)
 
 - PC → 3DS: type 10 SETTINGS, 11 CONTAINER, 12 WAYPOINTS; STATE extension (LED); MENU u16 counters.
-- 3DS → PC: action 7 (container), `3DSF` find packet to port 8890.
+- 3DS → PC: action 7 (container), action 8 (new waypoint), `3DSF` find packet to port 8890.
 - Hello version byte = 4. Each side sends new data only to a peer that announced version 4.
 
 ## Tests

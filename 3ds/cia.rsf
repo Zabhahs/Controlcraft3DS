@@ -118,6 +118,7 @@ AccessControlInfo:
    - ir:USER
    - ndm:u
    - ptm:u
+   - ptm:sysm
    - soc:U
 
 SystemControlInfo:

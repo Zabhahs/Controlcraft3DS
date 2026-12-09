@@ -23,12 +23,13 @@
 typedef struct {
 	uint8_t *px;
 	int w, h;
+	int stride;               // pixels per row of px (a view into a wider image has stride > w)
 	int cx0, cy0, cx1, cy1;   // clip rectangle (x1, y1 exclusive), always inside the surface
 } Surf;
 
 static Surf surf_make(uint8_t *px, int w, int h)
 {
-	Surf sf = {px, w, h, 0, 0, w, h};
+	Surf sf = {px, w, h, w, 0, 0, w, h};
 	return sf;
 }
 
@@ -56,7 +57,7 @@ static int32_t rd32(const uint8_t *p)
 static void px_set(Surf *sf, int x, int y, uint32_t c)
 {
 	if (x >= sf->cx0 && x < sf->cx1 && y >= sf->cy0 && y < sf->cy1) {
-		uint8_t *p = sf->px + (y * sf->w + x) * 3;
+		uint8_t *p = sf->px + (y * sf->stride + x) * 3;
 		p[0] = (uint8_t)(c >> 16);
 		p[1] = (uint8_t)(c >> 8);
 		p[2] = (uint8_t)c;
@@ -77,7 +78,7 @@ static void fill_rect(Surf *sf, int x, int y, int w, int h, uint32_t c)
 	if (!clip_rect(sf, &x, &y, &w, &h)) return;
 	uint8_t r = (uint8_t)(c >> 16), g = (uint8_t)(c >> 8), b = (uint8_t)c;
 	for (int j = 0; j < h; j++) {
-		uint8_t *p = sf->px + ((y + j) * sf->w + x) * 3;
+		uint8_t *p = sf->px + ((y + j) * sf->stride + x) * 3;
 		for (int i = 0; i < w; i++) { p[0] = r; p[1] = g; p[2] = b; p += 3; }
 	}
 }
@@ -88,7 +89,7 @@ static void blend_rect(Surf *sf, int x, int y, int w, int h, uint32_t c, int alp
 	if (!clip_rect(sf, &x, &y, &w, &h)) return;
 	int r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255, ia = 255 - alpha;
 	for (int j = 0; j < h; j++) {
-		uint8_t *p = sf->px + ((y + j) * sf->w + x) * 3;
+		uint8_t *p = sf->px + ((y + j) * sf->stride + x) * 3;
 		for (int i = 0; i < w; i++) {
 			p[0] = (uint8_t)((p[0] * ia + r * alpha) / 255);
 			p[1] = (uint8_t)((p[1] * ia + g * alpha) / 255);
@@ -203,7 +204,7 @@ static void nine_slice(Surf *sf, const UiState *s, int cell, int x, int y, int w
 
 	for (int dy = vy0; dy < vy1; dy++) {
 		const uint8_t *row = s->skin + (c->y + slice_map((dy - y) >> sh, hU, bt, bb, c->bt, c->h, midH)) * UI_SKIN_W * 4;
-		uint8_t *p = sf->px + (dy * sf->w + vx0) * 3;
+		uint8_t *p = sf->px + (dy * sf->stride + vx0) * 3;
 		int n = vx1 - vx0;
 		for (int i = 0; i < n; i++, p += 3) {
 			const uint8_t *q = row + xmap[i] * 4;
@@ -363,7 +364,7 @@ static void draw_dirt(Surf *sf, const UiState *s, int x0, int y0, int w, int h, 
 	}
 	if (!clip_rect(sf, &x0, &y0, &w, &h)) return;
 	for (int y = y0; y < y0 + h; y++) {
-		uint8_t *p = sf->px + (y * sf->w + x0) * 3;
+		uint8_t *p = sf->px + (y * sf->stride + x0) * 3;
 		const uint32_t *row = &s->dirt[((y >> 1) & 15) * 16];
 		for (int x = x0; x < x0 + w; x++) {
 			uint32_t c = row[((x - xoff + 64) >> 1) & 15];
@@ -403,6 +404,40 @@ static void clear_connection_state(UiState *s)
 	s->sliderIdx = -1;
 	s->touchDead = 0;
 	s->kbWanted = 0;
+
+	s->pcVersion = 3;
+	ui_default_settings(&s->set);     // the game sends its own right after connecting
+	s->ctOpen = 0;
+	s->ctRxActive = 0;
+	s->ctPress = -1;
+	s->ctDragging = 0;
+	s->ctBtn = -1;
+	s->ctScroll = 0;
+	s->nWaypoints = 0;
+	s->mapPress = 0;
+	s->wpWanted = 0;
+	s->haveHurtSeq = 0;
+	s->nEffects = 0;
+	s->ledFlash = 0;
+	s->ledChanged = 1;                // whatever the LED shows belongs to the old connection
+	s->cmdOpen = 0;
+	s->cmdPress = -1;
+	s->cmdWanted = -1;
+	s->wake = 0;
+	s->helpPress = 0;
+	s->helpWanted = 0;
+	s->waitSinceMs = s->nowMs;
+}
+
+void ui_default_settings(UiSettings *set)
+{
+	memset(set, 0, sizeof(*set));
+	set->flags = UI_SET_COORDS | UI_SET_WAYPOINTS;
+	set->top = UI_SCR_MAP;
+	set->bottom = UI_SCR_INV;
+	set->led = UI_LED_ALL;
+	set->dimSec = 30;
+	set->offSec = 60;
 }
 
 static void disc_reset(UiState *s);
@@ -412,6 +447,7 @@ void ui_init(UiState *s)
 	memset(s, 0, sizeof(*s));
 	s->mode = UI_MODE_WAITING;
 	strcpy(s->ipText, "?");
+	s->pcAddr[0] = 0;
 	s->battery = 0xFF;
 	clear_connection_state(s);
 	disc_reset(s);
@@ -516,9 +552,11 @@ static int cand_count(const UiState *s)
 	return n;
 }
 
-void ui_disc_hello(UiState *s, uint32_t ip, uint16_t port, int legacy, uint32_t assets, uint16_t code, uint32_t nowMs)
+void ui_disc_hello(UiState *s, uint32_t ip, uint16_t port, int legacy, uint32_t assets, uint16_t code, uint8_t version, uint32_t nowMs)
 {
 	if (s->mode != UI_MODE_WAITING && s->mode != UI_MODE_CHOOSER) return;
+	if (ui_help_showing(s)) s->dirtyTop = s->dirtyBot = 1;   // a game was found: the help goes away
+	s->waitSinceMs = nowMs;
 	UiCand *c = NULL;
 	for (int i = 0; i < UI_MAX_CAND; i++)
 		if (s->cands[i].used && s->cands[i].ip == ip) { c = &s->cands[i]; break; }
@@ -537,6 +575,7 @@ void ui_disc_hello(UiState *s, uint32_t ip, uint16_t port, int legacy, uint32_t 
 	if (s->mode == UI_MODE_CHOOSER && (c->code != code || c->legacy != (legacy != 0))) s->dirtyBot = 1;
 	c->port = port;
 	c->legacy = legacy != 0;
+	c->version = version;
 	c->assets = assets;
 	c->code = code;
 	c->seen = nowMs;
@@ -818,12 +857,14 @@ int ui_parse_logo(UiState *s, const uint8_t *p, int len)
 // "3DSH" hello: 0 = not a hello, 1 = legacy script (exactly the 4 magic bytes),
 // 2 = the mod. The mod's hello is magic + version, optionally followed by the
 // assets id (9 bytes in all); a shorter one means assets id 0.
-int ui_parse_hello(const uint8_t *p, int len, uint32_t *assetsId, uint16_t *pairCode)
+int ui_parse_hello(const uint8_t *p, int len, uint32_t *assetsId, uint16_t *pairCode, uint8_t *version)
 {
 	*assetsId = 0;
 	*pairCode = UI_PAIR_NONE;
+	*version = 0;
 	if (len < 4 || memcmp(p, "3DSH", 4) != 0) return 0;
 	if (len < 5) return 1;
+	*version = p[4];
 	if (len >= 9) *assetsId = (uint32_t)p[5] | ((uint32_t)p[6] << 8) | ((uint32_t)p[7] << 16) | ((uint32_t)p[8] << 24);
 	if (len >= 11) {
 		uint16_t code = (uint16_t)(p[9] | (p[10] << 8));
@@ -858,6 +899,15 @@ int ui_set_assets(UiState *s, uint32_t id)
 	return 1;
 }
 
+void ui_set_pc_version(UiState *s, int version)
+{
+	uint8_t v = (uint8_t)(version < 3 ? 3 : version > UI_PROTO ? UI_PROTO : version);   // the lower of the two
+	if (s->pcVersion == v) return;
+	s->pcVersion = v;
+	// a menu in the other header format is not complete any more
+	s->menuRxActive = 0;
+}
+
 
 static void copy_ascii(char *dst, const uint8_t *src, int n)
 {
@@ -866,8 +916,28 @@ static void copy_ascii(char *dst, const uint8_t *src, int n)
 	dst[i] = 0;
 }
 
+// Protocol 4 tail of STATE: hurt counter, hurt colour, effect colours.
+static void parse_status(UiState *s, const uint8_t *e)
+{
+	uint8_t seq = e[0];
+	if (s->haveHurtSeq && seq != s->hurtSeq) {
+		memcpy(s->hurtRgb, e + 1, 3);
+		s->ledFlash = 1;
+		s->wake = 1;
+	}
+	s->hurtSeq = seq;
+	s->haveHurtSeq = 1;
+	int ne = e[4];
+	if (ne != s->nEffects || memcmp(s->effects, e + 5, (size_t)ne * 3) != 0) {
+		s->nEffects = (uint8_t)ne;
+		memcpy(s->effects, e + 5, (size_t)ne * 3);
+		s->ledChanged = 1;
+	}
+}
+
 // Payload layout: 0 flags, 1-2 epoch, 3-6 X*16, 7-10 Z*16, 11-12 Y, 13 yaw,
-// 14 health, 15 food, 16 hotbar slot, 17 N, then N x 24.
+// 14 health, 15 food, 16 hotbar slot, 17 N, then N x 24; protocol 4 adds
+// hurt counter, hurt R G B, effect count E, then E x R G B.
 int ui_parse_state(UiState *s, const uint8_t *p, int len)
 {
 	if (len < 18) return 0;
@@ -875,8 +945,15 @@ int ui_parse_state(UiState *s, const uint8_t *p, int len)
 	if (n > UI_MAX_PLAYERS) return 0;
 	int need = 18 + n * 24;
 	if (len < need) return 0;
+	int ext = 0;
+	if (s->pcVersion >= 4 && len >= need + 5) {
+		int ne = p[need + 4];
+		if (ne <= UI_MAX_EFFECTS && len >= need + 5 + ne * 3) ext = 5 + ne * 3;
+	}
 
 	set_epoch(s, rd16(p + 1));
+	if (ext) parse_status(s, p + need);
+	need += ext;
 
 	if (s->haveState && s->lastStateLen == need && memcmp(s->lastState, p, (size_t)need) == 0)
 		return 1; // nothing changed, nothing to redraw
@@ -988,9 +1065,12 @@ int ui_parse_inventory(UiState *s, const uint8_t *p, int len)
 
 static int icon_wanted(const UiState *s, int id)
 {
-	if (!s->haveInv) return 0;
-	for (int i = 0; i < UI_SLOTS; i++)
-		if (s->inv[i].id == id) return 1;
+	if (s->haveInv)
+		for (int i = 0; i < UI_SLOTS; i++)
+			if (s->inv[i].id == id) return 1;
+	if (s->ctOpen)
+		for (int i = 0; i < s->ct.total; i++)
+			if (s->ct.slots[i].id == id) return 1;
 	return 0;
 }
 
@@ -1032,6 +1112,9 @@ int ui_packet(UiState *s, const uint8_t *buf, int len)
 	case 7: ok = ui_parse_menu(s, p, n); break;
 	case 8: ok = ui_parse_skin(s, p, n); break;
 	case 9: ok = ui_parse_logo(s, p, n); break;
+	case 10: ok = ui_parse_settings(s, p, n); break;
+	case 11: ok = ui_parse_container(s, p, n); break;
+	case 12: ok = ui_parse_waypoints(s, p, n); break;
 	default: break;
 	}
 	return ok ? buf[4] : 0;
@@ -1099,6 +1182,10 @@ static void menu_swap(UiState *s)
 		if (s->menu.items[i].flags & UI_MIF_FOCUSED) { focus = i; break; }
 	s->menuFocus = (int16_t)focus;
 
+	if (!wasOpen) {
+		s->wake = 1;                 // light the screens: there is something to tap
+		s->cmdOpen = 0;
+	}
 	if (!wasOpen || oldLayout != s->menu.layout) {
 		// new screen: start at the top, forget any touch in progress
 		s->menuScroll = 0;
@@ -1125,24 +1212,31 @@ static void copy_label(char *dst, const uint8_t *src, int n)
 	dst[n] = 0;
 }
 
-// Payload: 0-1 rev, 2-3 layout, 4 flags, 5 total, 6 first, 7 count, 8-9 gui w,
-// 10-11 gui h, 12-13 canvas h, 14 title length, title, items.
+// Payload (protocol 3): 0-1 rev, 2-3 layout, 4 flags, 5 total, 6 first,
+// 7 count, 8-9 gui w, 10-11 gui h, 12-13 canvas h, 14 title length, title, items.
+// Protocol 4: total, first and count are u16 (5-6, 7-8, 9-10), then gui w
+// 11-12, gui h 13-14, canvas h 15-16, title length 17.
 // Item: kind, flags, top x y w h (8), bottom x y w h (8), value, label length, label.
 int ui_parse_menu(UiState *s, const uint8_t *p, int len)
 {
-	if (len < 15) return 0;
+	const int v4 = s->pcVersion >= 4, hdr = v4 ? 18 : 15;
+	if (len < hdr) return 0;
 	uint16_t rev = rd16(p), layout = rd16(p + 2);
-	int flags = p[4], total = p[5], first = p[6], count = p[7], tlen = p[14];
-	if (tlen > UI_MENU_TITLE || len < 15 + tlen) return 0;
+	int flags = p[4], total, first, count, tlen;
+	if (v4) { total = rd16(p + 5); first = rd16(p + 7); count = rd16(p + 9); }
+	else    { total = p[5]; first = p[6]; count = p[7]; }
+	const uint8_t *dims = p + (v4 ? 11 : 8);
+	tlen = p[hdr - 1];
+	if (tlen > UI_MENU_TITLE || len < hdr + tlen) return 0;
 	if (!(flags & 1)) {
 		s->menuLastMs = s->nowMs;
 		menu_close(s);
 		return 1;
 	}
-	if (total > UI_MENU_MAX_ITEMS || first + count > total) return 0;
+	if (total > (v4 ? UI_MENU_MAX_ITEMS : 96) || first + count > total) return 0;   // protocol 3: at most 96
 
 	// pass 1: validate the whole packet before touching anything
-	int off = 15 + tlen;
+	int off = hdr + tlen;
 	for (int i = 0; i < count; i++) {
 		if (len < off + 20) return 0;
 		if (p[off] < UI_MI_BUTTON || p[off] > UI_MI_SPLASH) return 0;
@@ -1160,16 +1254,16 @@ int ui_parse_menu(UiState *s, const uint8_t *p, int len)
 		s->menuRxActive = 1;
 		rx->rev = rev;
 		rx->layout = layout;
-		rx->total = (uint8_t)total;
+		rx->total = (uint16_t)total;
 	}
-	rx->guiW = rd16(p + 8);
-	rx->guiH = rd16(p + 10);
-	rx->canvasH = rd16(p + 12);
+	rx->guiW = rd16(dims);
+	rx->guiH = rd16(dims + 2);
+	rx->canvasH = rd16(dims + 4);
 	rx->isTitle = (flags >> 1) & 1;
-	copy_ascii(rx->title, p + 15, tlen);
+	copy_ascii(rx->title, p + hdr, tlen);
 
 	// pass 2: store
-	off = 15 + tlen;
+	off = hdr + tlen;
 	for (int i = 0; i < count; i++) {
 		UiMenuItem *it = &rx->items[first + i];
 		const uint8_t *q = p + off;
@@ -1202,13 +1296,256 @@ int ui_parse_menu(UiState *s, const uint8_t *p, int len)
 	return 1;
 }
 
+// =============================================================================
+// Protocol 4: settings (type 10), containers (type 11), waypoints (type 12)
+// =============================================================================
+// Payload: flags, top, bottom, led, dim seconds (u16), off seconds (u16),
+// command count, then per command: label length, label (ASCII), text
+// length, text (UTF-8).
+int ui_parse_settings(UiState *s, const uint8_t *p, int len)
+{
+	if (len < 9) return 0;
+	UiSettings n;
+	memset(&n, 0, sizeof(n));
+	n.flags = p[0] & (UI_SET_LEFT | UI_SET_COORDS | UI_SET_WAYPOINTS);
+	n.top = p[1] <= UI_SCR_OFF ? p[1] : UI_SCR_MAP;
+	n.bottom = p[2] <= UI_SCR_OFF ? p[2] : UI_SCR_INV;
+	n.led = p[3] <= UI_LED_ALL ? p[3] : UI_LED_ALL;
+	n.dimSec = rd16(p + 4);
+	n.offSec = rd16(p + 6);
+	int count = p[8], off = 9;
+	if (count > UI_MAX_CMDS) return 0;
+	for (int i = 0; i < count; i++) {
+		if (len < off + 1) return 0;
+		int ll = p[off];
+		if (ll > UI_CMD_LABEL || len < off + 2 + ll) return 0;
+		copy_ascii(n.cmds[i].label, p + off + 1, ll);
+		off += 1 + ll;
+		int tl = p[off];
+		if (tl == 0 || tl > UI_CMD_TEXT || len < off + 1 + tl) return 0;
+		memcpy(n.cmds[i].text, p + off + 1, (size_t)tl);
+		n.cmds[i].textLen = (uint8_t)tl;
+		off += 1 + tl;
+	}
+	n.nCmds = (uint8_t)count;
+	if (memcmp(&n, &s->set, sizeof(n)) != 0) {
+		s->set = n;
+		if (s->touchWas) s->touchDead = 1;   // the controls may have moved under the stylus
+		if (n.nCmds == 0) s->cmdOpen = 0;
+		s->mapPress = 0;
+		s->dirtyTop = s->dirtyBot = 1;
+	}
+	return 1;
+}
+
+static void drag_cancel(UiState *s);
+static int ct_max_scroll(const UiState *s);
+
+static void ct_close(UiState *s)
+{
+	if (s->ctOpen) {
+		s->dirtyBot = 1;
+		if (s->touchWas) s->touchDead = 1;   // the stylus must not land on the inventory
+	}
+	s->ctOpen = 0;
+	s->ctRxActive = 0;
+	s->ctPress = -1;
+	s->ctDragging = 0;
+	s->ctBtn = -1;
+	s->ctScroll = 0;
+}
+
+// The assembled rev is complete: show it.
+static void ct_swap(UiState *s)
+{
+	int wasOpen = s->ctOpen;
+	uint16_t oldLayout = s->ct.layout;
+	memcpy(&s->ct, &s->ctRx, sizeof(s->ct));
+	s->ctRxActive = 0;
+	s->ctOpen = 1;
+	if (!wasOpen || oldLayout != s->ct.layout) {
+		// another container: forget any touch in progress
+		if (!wasOpen) s->wake = 1;
+		s->ctPress = -1;
+		s->ctDragging = 0;
+		s->ctBtn = -1;
+		s->ctScroll = 0;
+		if (s->touchWas) s->touchDead = 1;
+		s->selSlot = -1;
+		s->touchOwner = -1;
+		s->soft &= UI_SOFT_SAVER;
+		s->cmdOpen = 0;
+		s->mapPress = 0;
+		drag_cancel(s);
+	}
+	if (s->ctScroll > ct_max_scroll(s)) s->ctScroll = (int16_t)ct_max_scroll(s);
+	s->dirtyBot = 1;
+}
+
+// Payload: 0-1 rev, 2-3 layout, 4 flags (bit0 open, bit1 chest-like), 5-6
+// panel width, 7-8 panel height, 9 total slots, 10 first, 11 count, 12 title
+// length, title, then count x 9: x, y (i16), item id (u16), count, damage, flags.
+int ui_parse_container(UiState *s, const uint8_t *p, int len)
+{
+	if (len < 13) return 0;
+	uint16_t rev = rd16(p), layout = rd16(p + 2), w = rd16(p + 5), h = rd16(p + 7);
+	int flags = p[4], total = p[9], first = p[10], count = p[11], tlen = p[12];
+	if (tlen > UI_CT_TITLE || len < 13 + tlen) return 0;
+	if (!(flags & 1)) {
+		s->ctLastMs = s->nowMs;
+		ct_close(s);
+		return 1;
+	}
+	if (total > UI_CT_MAX_SLOTS || first + count > total || len < 13 + tlen + count * 9) return 0;
+	if (w == 0 || h == 0 || w > 1024 || h > 1024) return 0;
+
+	s->ctLastMs = s->nowMs;
+	if (s->ctOpen && rev == s->ct.rev) return 1;   // periodic resend of what is shown
+
+	UiContainer *rx = &s->ctRx;
+	if (!s->ctRxActive || rx->rev != rev || rx->layout != layout || rx->total != total) {
+		memset(s->ctRxHave, 0, sizeof(s->ctRxHave));
+		s->ctRxActive = 1;
+		rx->rev = rev;
+		rx->layout = layout;
+		rx->total = (uint8_t)total;
+	}
+	rx->w = w;
+	rx->h = h;
+	rx->flags = (uint8_t)flags;
+	copy_ascii(rx->title, p + 13, tlen);
+	const uint8_t *q = p + 13 + tlen;
+	for (int i = 0; i < count; i++, q += 9) {
+		UiCtSlot *sl = &rx->slots[first + i];
+		sl->x = (int16_t)rd16(q);
+		sl->y = (int16_t)rd16(q + 2);
+		sl->id = rd16(q + 4);
+		sl->count = q[6];
+		sl->damage = q[7];
+		sl->flags = q[8];
+		s->ctRxHave[first + i] = 1;
+	}
+	for (int i = 0; i < total; i++)
+		if (!s->ctRxHave[i]) return 1;   // still waiting for other parts
+	ct_swap(s);
+	return 1;
+}
+
+int ui_container_active(const UiState *s)
+{
+	return s->mode == UI_MODE_CONNECTED && s->ctOpen && !s->menuOpen;
+}
+
+// Payload: count (0-32), then count x 30: x, z (i32), y (i16), R, G, B,
+// initials (3 ASCII), name (16 ASCII): 32 bytes each.
+int ui_parse_waypoints(UiState *s, const uint8_t *p, int len)
+{
+	if (len < 1) return 0;
+	int n = p[0];
+	if (n > UI_MAX_WAYPOINTS || len < 1 + n * 32) return 0;
+	static UiWaypoint w[UI_MAX_WAYPOINTS];
+	memset(w, 0, sizeof(w));
+	for (int i = 0; i < n; i++) {
+		const uint8_t *q = p + 1 + i * 32;
+		w[i].x = rd32(q);
+		w[i].z = rd32(q + 4);
+		w[i].y = (int16_t)rd16(q + 8);
+		w[i].r = q[10];
+		w[i].g = q[11];
+		w[i].b = q[12];
+		copy_ascii(w[i].initials, q + 13, 3);
+		copy_ascii(w[i].name, q + 16, 16);
+	}
+	if (n != s->nWaypoints || memcmp(w, s->waypoints, (size_t)n * sizeof(UiWaypoint)) != 0) {
+		memcpy(s->waypoints, w, sizeof(w));
+		s->nWaypoints = (uint8_t)n;
+		s->dirtyTop = s->dirtyBot = 1;
+	}
+	return 1;
+}
+
+int ui_take_waypoint_request(UiState *s, int32_t *x, int32_t *z)
+{
+	if (!s->wpWanted) return 0;
+	s->wpWanted = 0;
+	if (s->mode != UI_MODE_CONNECTED || s->saver || s->pcVersion < 4) return 0;
+	*x = s->wpX;
+	*z = s->wpZ;
+	return 1;
+}
+
+int ui_take_command(UiState *s, const char **text, int *len)
+{
+	int i = s->cmdWanted;
+	s->cmdWanted = -1;
+	if (i < 0 || i >= s->set.nCmds || s->mode != UI_MODE_CONNECTED || s->saver) return 0;
+	*text = s->set.cmds[i].text;
+	*len = s->set.cmds[i].textLen;
+	return 1;
+}
+
+void ui_ignore_touch(UiState *s)
+{
+	s->touchDead = 1;
+	s->mtActive = 0;
+	s->mapPress = 0;
+	s->helpPress = 0;
+}
+
+int ui_take_wake(UiState *s)
+{
+	int w = s->wake;
+	s->wake = 0;
+	return w;
+}
+
+int ui_help_showing(const UiState *s)
+{
+	return s->mode == UI_MODE_WAITING && (uint32_t)(s->nowMs - s->waitSinceMs) >= UI_HELP_AFTER_MS;
+}
+
+void ui_set_pc_addr(UiState *s, const char *addr)
+{
+	copy_text(s->pcAddr, sizeof(s->pcAddr), addr);
+	s->dirtyBot = 1;
+}
+
+int ui_waiting_touch(UiState *s, int down, int x, int y)
+{
+	int bx, by, bw, bh, hit;
+	if (!ui_help_showing(s)) {
+		s->helpPress = 0;
+		return 0;
+	}
+	ui_help_button_rect(&bx, &by, &bw, &bh);
+	hit = x >= bx && x < bx + bw && y >= by && y < by + bh;
+	if (down) {
+		if (!s->helpPress && hit && !s->touchWas) { s->helpPress = 1; s->dirtyBot = 1; }
+		else if (s->helpPress && !hit) { s->helpPress = 0; s->dirtyBot = 1; }
+		s->touchWas = 1;
+		return 0;
+	}
+	s->touchWas = 0;
+	if (!s->helpPress) return 0;
+	s->helpPress = 0;
+	s->dirtyBot = 1;
+	return 1;
+}
+
 void ui_tick(UiState *s, uint32_t nowMs)
 {
 	s->nowMs = nowMs;
 	if (s->saver || s->mode != UI_MODE_CONNECTED) {
 		s->menuLastMs = nowMs;   // the PC sends no MENU packets in battery saver
-	} else if ((s->menuOpen || s->menuRxActive) && (uint32_t)(nowMs - s->menuLastMs) > UI_MENU_TIMEOUT_MS) {
-		menu_close(s);
+		s->ctLastMs = nowMs;
+	} else {
+		if ((s->menuOpen || s->menuRxActive) && (uint32_t)(nowMs - s->menuLastMs) > UI_MENU_TIMEOUT_MS) menu_close(s);
+		if ((s->ctOpen || s->ctRxActive) && (uint32_t)(nowMs - s->ctLastMs) > UI_CT_TIMEOUT_MS) ct_close(s);
+	}
+	uint8_t help = (uint8_t)ui_help_showing(s);
+	if (help != s->helpShown) {
+		s->helpShown = help;
+		s->dirtyTop = s->dirtyBot = 1;
 	}
 	// a Perspective / Swap hands tap has been reported long and often enough
 	if (s->softLatch && s->softLatchSends >= 2 && (uint32_t)(nowMs - s->softLatchAt) >= UI_SOFT_HOLD_MS) {
@@ -1314,6 +1651,39 @@ static int req_start(UiState *s, int kind, int arg, uint32_t now, UiRequest *out
 	return 0;
 }
 
+// Makes sure the icon of item `id` is held or on its way. Returns 0 when no
+// more requests or SD-card loads fit into this poll.
+static int want_icon(UiState *s, int id, uint32_t now, UiRequest *out, int *n, int *loads)
+{
+	if (id == 0 || id >= UI_MAX_ICONS) return 1;
+	UiIcon *ic = s->icons[id];
+	if (ic && ic->have) return 1;
+	if (!ic) {
+		ic = (UiIcon *)calloc(1, sizeof(UiIcon));
+		if (!ic) return 1;
+		s->icons[id] = ic;
+	}
+	// Stored locally (SD cache)? Then no request; a few per poll at most.
+	if (s->iconLoader) {
+		uint8_t name[32];
+		if (*loads >= 4) return 0;
+		if (s->iconLoader(s->iconLoaderCtx, id, ic->rgba, (char *)name)) {
+			copy_ascii(ic->name, name, 32);
+			ic->have = 1;
+			ic->tries = 0;
+			ic->retryAt = 0;
+			s->dirtyBot = 1;
+			(*loads)++;
+			return 1;
+		}
+	}
+	if (ic->retryAt != 0) {
+		if ((int32_t)(now - ic->retryAt) < 0) return 1;
+		ic->retryAt = 0;
+	}
+	return req_start(s, UI_REQ_ICON, id, now, out, n);
+}
+
 int ui_requests(UiState *s, uint32_t now, UiRequest out[UI_MAX_REQ])
 {
 	int n = 0;
@@ -1364,46 +1734,28 @@ int ui_requests(UiState *s, uint32_t now, UiRequest out[UI_MAX_REQ])
 		for (int part = 0; part < UI_LOGO_PARTS; part++)
 			if (!req_start(s, UI_REQ_LOGO, part, now, out, &n)) return n;
 	}
-	if (s->haveInv) {
-		int loads = 0;
-		for (int i = 0; i < UI_SLOTS; i++) {
-			int id = s->inv[i].id;
-			if (id == 0 || id >= UI_MAX_ICONS) continue;
-			UiIcon *ic = s->icons[id];
-			if (ic && ic->have) continue;
-			if (!ic) {
-				ic = (UiIcon *)calloc(1, sizeof(UiIcon));
-				if (!ic) continue;
-				s->icons[id] = ic;
-			}
-			// Stored locally (SD cache)? Then no request; a few per poll at most.
-			if (s->iconLoader) {
-				uint8_t name[32];
-				if (loads >= 4) break;
-				if (s->iconLoader(s->iconLoaderCtx, id, ic->rgba, (char *)name)) {
-					copy_ascii(ic->name, name, 32);
-					ic->have = 1;
-					ic->tries = 0;
-					ic->retryAt = 0;
-					s->dirtyBot = 1;
-					loads++;
-					continue;
-				}
-			}
-			if (ic->retryAt != 0) {
-				if ((int32_t)(now - ic->retryAt) < 0) continue;
-				ic->retryAt = 0;
-			}
-			if (!req_start(s, UI_REQ_ICON, id, now, out, &n)) return n;
-		}
-	}
+	// Icons: what an open container shows first (it is on screen), then the inventory.
+	int loads = 0;
+	if (s->ctOpen)
+		for (int i = 0; i < s->ct.total; i++)
+			if (!want_icon(s, s->ct.slots[i].id, now, out, &n, &loads)) return n;
+	if (s->haveInv)
+		for (int i = 0; i < UI_SLOTS; i++)
+			if (!want_icon(s, s->inv[i].id, now, out, &n, &loads)) return n;
 	return n;
 }
 
 // =============================================================================
 // Geometry + touch
 // =============================================================================
-void ui_slot_rect(int slot, int *x, int *y)
+static int left_handed(const UiState *s)
+{
+	return (s->set.flags & UI_SET_LEFT) != 0;
+}
+
+// Left-handed: the armour / off-hand block and the button row are mirrored
+// (the item grids keep their order: hotbar slot 1 stays on the left).
+void ui_slot_rect(const UiState *s, int slot, int *x, int *y)
 {
 	if (slot >= 0 && slot <= 8) {
 		*x = UI_GRID_X + slot * UI_SLOT;
@@ -1411,47 +1763,157 @@ void ui_slot_rect(int slot, int *x, int *y)
 	} else if (slot >= 9 && slot <= 35) {
 		*x = UI_GRID_X + ((slot - 9) % 9) * UI_SLOT;
 		*y = UI_MAIN_Y + ((slot - 9) / 9) * UI_SLOT;
-	} else if (slot >= 36 && slot <= 39) {
-		*x = UI_GRID_X + (39 - slot) * UI_SLOT; // helmet, chestplate, leggings, boots
-		*y = UI_ARMOR_Y;
 	} else {
-		*x = UI_OFFHAND_X;
+		*x = slot >= 36 && slot <= 39 ? UI_GRID_X + (39 - slot) * UI_SLOT  // helmet, chestplate, leggings, boots
+			: UI_OFFHAND_X;
 		*y = UI_ARMOR_Y;
+		if (left_handed(s)) *x = UI_BOT_W - *x - UI_SLOT;
 	}
 }
 
-void ui_button_rect(int btn, int *x, int *y, int *w, int *h)
+void ui_button_rect(const UiState *s, int btn, int *x, int *y, int *w, int *h)
 {
 	static const short bx[UI_BTN_COUNT] = {2, 73, 142, 189, 236}, bw[UI_BTN_COUNT] = {68, 66, 44, 44, 82};
 	if (btn < 0 || btn >= UI_BTN_COUNT) btn = 0;
-	*x = bx[btn];
+	*x = left_handed(s) ? UI_BOT_W - bx[btn] - bw[btn] : bx[btn];
 	*y = UI_BTN_Y;
 	*w = bw[btn];
 	*h = UI_BTN_H;
 }
 
-int ui_slot_at(int x, int y)
+int ui_slot_at(const UiState *s, int x, int y)
 {
 	for (int i = 0; i < UI_SLOTS; i++) {
 		int sx, sy;
-		ui_slot_rect(i, &sx, &sy);
+		ui_slot_rect(s, i, &sx, &sy);
 		if (x >= sx && x < sx + UI_SLOT && y >= sy && y < sy + UI_SLOT) return i;
 	}
 	return -1;
 }
 
-static int in_button(int btn, int x, int y, int grow)
+static int in_button(const UiState *s, int btn, int x, int y, int grow)
 {
 	int bx, by, bw, bh;
-	ui_button_rect(btn, &bx, &by, &bw, &bh);
+	ui_button_rect(s, btn, &bx, &by, &bw, &bh);
 	return x >= bx - grow && x < bx + bw + grow && y >= by - grow && y < by + bh + grow;
 }
 
-int ui_button_at(int x, int y)
+int ui_button_at(const UiState *s, int x, int y)
 {
 	for (int i = 0; i < UI_BTN_COUNT; i++)
-		if (in_button(i, x, y, 0)) return i;
+		if (in_button(s, i, x, y, 0)) return i;
 	return -1;
+}
+
+// ---- container mode geometry ----
+// The panel is drawn at 1x (GUI pixels = 3DS pixels; a double chest is
+// 176 x 222). Chest-like containers get a column of bulk buttons on the right
+// (left when left-handed); the panel is centred in what is left.
+#define CT_BTN_W   66
+#define CT_BTN_H   44
+#define CT_BTN_GAP 8
+
+static int ct_has_buttons(const UiState *s)
+{
+	return (s->ct.flags & UI_CT_STORAGE) != 0;
+}
+
+static void ct_panel_origin(const UiState *s, int *px, int *py)
+{
+	int areaX = 0, areaW = UI_BOT_W;
+	if (ct_has_buttons(s)) {
+		areaW = UI_BOT_W - CT_BTN_W - 8;
+		if (left_handed(s)) areaX = CT_BTN_W + 8;
+	}
+	int w = s->ct.w, h = s->ct.h;
+	*px = w < areaW ? areaX + (areaW - w) / 2 : areaX;
+	*py = h <= UI_BOT_H ? (UI_BOT_H - h) / 2 : -s->ctScroll;
+}
+
+static int ct_max_scroll(const UiState *s)
+{
+	return s->ct.h > UI_BOT_H ? s->ct.h - UI_BOT_H : 0;
+}
+
+int ui_ct_slot_rect(const UiState *s, int slot, int *x, int *y)
+{
+	if (!s->ctOpen || slot < 0 || slot >= s->ct.total) return 0;
+	int px, py;
+	ct_panel_origin(s, &px, &py);
+	*x = px + s->ct.slots[slot].x - 1;
+	*y = py + s->ct.slots[slot].y - 1;
+	return 1;
+}
+
+int ui_ct_button_rect(const UiState *s, int btn, int *x, int *y, int *w, int *h)
+{
+	if (!s->ctOpen || !ct_has_buttons(s) || btn < 0 || btn >= UI_CT_BTN_COUNT) return 0;
+	int total = UI_CT_BTN_COUNT * CT_BTN_H + (UI_CT_BTN_COUNT - 1) * CT_BTN_GAP;
+	*w = CT_BTN_W;
+	*h = CT_BTN_H;
+	*x = left_handed(s) ? 4 : UI_BOT_W - 4 - CT_BTN_W;
+	*y = (UI_BOT_H - total) / 2 + btn * (CT_BTN_H + CT_BTN_GAP);
+	return 1;
+}
+
+static int ct_slot_at(const UiState *s, int x, int y)
+{
+	for (int i = 0; i < s->ct.total; i++) {
+		int sx, sy;
+		if (ui_ct_slot_rect(s, i, &sx, &sy) && x >= sx && x < sx + 18 && y >= sy && y < sy + 18) return i;
+	}
+	return -1;
+}
+
+static int ct_button_at(const UiState *s, int x, int y)
+{
+	for (int i = 0; i < UI_CT_BTN_COUNT; i++) {
+		int bx, by, bw, bh;
+		if (ui_ct_button_rect(s, i, &bx, &by, &bw, &bh) && x >= bx && x < bx + bw && y >= by && y < by + bh) return i;
+	}
+	return -1;
+}
+
+static int ct_in_panel(const UiState *s, int x, int y)
+{
+	int px, py;
+	ct_panel_origin(s, &px, &py);
+	return x >= px && x < px + s->ct.w && y >= py && y < py + s->ct.h;
+}
+
+// ---- quick-command list (over the bottom screen) ----
+#define CMD_ROW_H   26
+#define CMD_ROW_GAP 3
+
+int ui_cmd_row_rect(const UiState *s, int row, int *x, int *y, int *w, int *h)
+{
+	int rows = 1 + s->set.nCmds;
+	if (row < 0 || row >= rows) return 0;
+	int total = rows * CMD_ROW_H + (rows - 1) * CMD_ROW_GAP;
+	int y0 = UI_BTN_Y - 6 - total;
+	if (y0 < 4) y0 = 4;
+	*w = 200;
+	*h = CMD_ROW_H;
+	*x = left_handed(s) ? UI_BOT_W - 8 - *w : 8;
+	*y = y0 + row * (CMD_ROW_H + CMD_ROW_GAP);
+	return 1;
+}
+
+static int cmd_row_at(const UiState *s, int x, int y)
+{
+	for (int r = 0; r <= s->set.nCmds; r++) {
+		int rx, ry, rw, rh;
+		if (ui_cmd_row_rect(s, r, &rx, &ry, &rw, &rh) && x >= rx && x < rx + rw && y >= ry && y < ry + rh) return r;
+	}
+	return -1;
+}
+
+void ui_help_button_rect(int *x, int *y, int *w, int *h)
+{
+	*w = 180;
+	*h = 32;
+	*x = (UI_BOT_W - *w) / 2;
+	*y = 176;
 }
 
 void ui_set_saver(UiState *s, int on)
@@ -1537,6 +1999,7 @@ static void menu_touch(UiState *s, int down, int edge, int x, int y, UiAction *a
 			if (v != s->mtSentVal && (uint32_t)(s->nowMs - s->mtSendMs) >= UI_MENU_SLIDER_MS) {
 				act->type = UI_ACT_MENU_TAP;
 				act->a = (uint8_t)s->mtItem;
+				act->item = (uint16_t)s->mtItem;
 				act->b = (uint8_t)v;
 				act->layout = s->menu.layout;
 				s->mtSendMs = s->nowMs;
@@ -1553,7 +2016,7 @@ static void menu_touch(UiState *s, int down, int edge, int x, int y, UiAction *a
 	if (it->kind == UI_MI_TEXTBOX) {
 		if (s->mtMode == 0) {
 			s->kbWanted = 1;
-			s->kbItem = (uint8_t)s->mtItem;
+			s->kbItem = (uint16_t)s->mtItem;
 			s->kbLayout = s->menu.layout;
 		}
 		return;
@@ -1565,6 +2028,7 @@ static void menu_touch(UiState *s, int down, int edge, int x, int y, UiAction *a
 	}
 	act->type = UI_ACT_MENU_TAP;
 	act->a = (uint8_t)s->mtItem;
+	act->item = (uint16_t)s->mtItem;
 	act->b = (uint8_t)v;
 	act->layout = s->menu.layout;
 }
@@ -1611,11 +2075,167 @@ static void drag_cancel(UiState *s)
 	s->dragging = 0;
 }
 
+static int in_world(const UiState *s)
+{
+	return s->mode == UI_MODE_CONNECTED && s->haveState && (s->flags & UI_FLAG_IN_WORLD);
+}
+
+int ui_top_shows_inventory(const UiState *s)
+{
+	return in_world(s) && s->set.top == UI_SCR_INV;
+}
+
+int ui_bottom_shows_map(const UiState *s)
+{
+	return in_world(s) && s->set.bottom == UI_SCR_MAP && !s->menuOpen && !s->ctOpen;
+}
+
+int ui_screen_dark(const UiState *s, int top)
+{
+	if (!in_world(s)) return 0;
+	if (top) return s->set.top == UI_SCR_OFF;
+	return s->set.bottom == UI_SCR_OFF && !s->menuOpen && !s->ctOpen && !s->cmdOpen;
+}
+
+// The bottom-screen map: UI_PANEL_H tall above the button bar, 2 px per block,
+// the player in the middle.
+#define BMAP_H UI_PANEL_H
+
+static void bmap_to_block(const UiState *s, int sx, int sy, int32_t *bx, int32_t *bz)
+{
+	int32_t ppx = FLOOR_SHR(s->px16, 3), ppz = FLOOR_SHR(s->pz16, 3);
+	int32_t wx = ppx - UI_BOT_W / 2 + sx, wz = ppz - BMAP_H / 2 + sy;
+	*bx = FLOOR_SHR(wx, 1);
+	*bz = FLOOR_SHR(wz, 1);
+}
+
+static int can_make_waypoint(const UiState *s)
+{
+	return s->pcVersion >= 4 && (s->set.flags & UI_SET_WAYPOINTS);
+}
+
+// Container mode gestures (all act on the container's own slots):
+//   tap a slot                 = quick move (shift-click)
+//   drag a slot onto another   = move the stack there
+//   drag a slot off the panel  = throw it
+//   bulk buttons               = act on touch-down
+// A touch outside every slot on a panel taller than the screen scrolls it.
+static void ct_touch(UiState *s, int down, int edge, int x, int y, UiAction *act)
+{
+	if (edge) {
+		s->ctPress = -1;
+		s->ctDragging = 0;
+		int b = ct_button_at(s, x, y);
+		if (b >= 0) {
+			s->ctBtn = (int8_t)b;
+			act->type = UI_ACT_CONTAINER;
+			act->a = (uint8_t)(UI_CT_OP_TAKE_ALL + b);
+			act->layout = s->ct.layout;
+			s->dirtyBot = 1;
+			return;
+		}
+		int slot = ct_slot_at(s, x, y);
+		s->pressX = s->dragX = (int16_t)x;
+		s->pressY = s->dragY = (int16_t)y;
+		if (slot >= 0) {
+			s->ctPress = (int16_t)slot;
+			s->dirtyBot = 1;
+		} else if (ct_max_scroll(s) > 0) {
+			s->ctDragging = 2;
+			s->mtStartY = (int16_t)y;
+			s->mtScrollStart = s->ctScroll;
+		}
+		return;
+	}
+	if (down) {
+		if (s->ctPress >= 0) {
+			if (!s->ctDragging && s->ct.slots[s->ctPress].id != 0
+				&& (abs(x - s->pressX) > UI_INV_DRAG_PX || abs(y - s->pressY) > UI_INV_DRAG_PX)) {
+				s->ctDragging = 1;
+				s->dirtyBot = 1;
+			}
+			if (x != s->dragX || y != s->dragY) {
+				s->dragX = (int16_t)x;
+				s->dragY = (int16_t)y;
+				if (s->ctDragging) s->dirtyBot = 1;
+			}
+		} else if (s->ctDragging == 2) {
+			int v = (int)s->mtScrollStart - (y - s->mtStartY), max = ct_max_scroll(s);
+			if (v < 0) v = 0;
+			if (v > max) v = max;
+			if (v != s->ctScroll) {
+				s->ctScroll = (int16_t)v;
+				s->dirtyBot = 1;
+			}
+		}
+		return;
+	}
+
+	// released (x, y are not meaningful: use the last position)
+	if (s->ctBtn >= 0) {
+		s->ctBtn = -1;
+		s->dirtyBot = 1;
+	}
+	int src = s->ctPress, drag = s->ctDragging == 1;
+	s->ctPress = -1;
+	s->ctDragging = 0;
+	if (src < 0 || src >= s->ct.total) return;
+	s->dirtyBot = 1;
+	if (s->ct.slots[src].id == 0) return;   // empty, or the item left while it was carried
+	act->layout = s->ct.layout;
+	act->s1 = (uint16_t)src;
+	int target = drag ? ct_slot_at(s, s->dragX, s->dragY) : src;
+	if (target == src) {
+		act->type = UI_ACT_CONTAINER;
+		act->a = UI_CT_OP_QUICK;
+	} else if (target >= 0) {
+		act->type = UI_ACT_CONTAINER;
+		act->a = UI_CT_OP_MOVE;
+		act->s2 = (uint16_t)target;
+	} else if (!ct_in_panel(s, s->dragX, s->dragY) && ct_button_at(s, s->dragX, s->dragY) < 0) {
+		act->type = UI_ACT_CONTAINER;
+		act->a = UI_CT_OP_THROW;
+	}
+}
+
+// The quick-command list: a row acts when the stylus lifts; a touch outside
+// the rows closes the list.
+static void cmd_touch(UiState *s, int down, int edge, int x, int y)
+{
+	if (edge) {
+		int r = cmd_row_at(s, x, y);
+		if (r >= 0) {
+			s->cmdPress = (int8_t)r;
+		} else {
+			s->cmdOpen = 0;
+			s->touchDead = 1;
+		}
+		s->dirtyBot = 1;
+		return;
+	}
+	if (down || s->cmdPress < 0) return;
+	int r = s->cmdPress;
+	s->cmdPress = -1;
+	s->cmdOpen = 0;
+	s->dirtyBot = 1;
+	if (r == 0) s->chatWanted = 1;
+	else s->cmdWanted = (int8_t)(r - 1);
+}
+
+static void touch_reset_modes(UiState *s)
+{
+	if (s->ctPress >= 0 || s->ctDragging || s->ctBtn >= 0 || s->mapPress || s->cmdPress >= 0) s->dirtyBot = 1;
+	s->ctPress = -1;
+	s->ctDragging = 0;
+	s->ctBtn = -1;
+	s->mapPress = 0;
+	s->cmdPress = -1;
+}
+
 void ui_touch(UiState *s, int down, int x, int y, UiAction *act)
 {
-
-	UiAction none = {UI_ACT_NONE, 0, 0, 0};
-	*act = none;
+	memset(act, 0, sizeof(*act));
+	act->type = UI_ACT_NONE;
 
 	int edge = down && !s->touchWas;
 	s->touchWas = (uint8_t)(down ? 1 : 0);
@@ -1627,6 +2247,7 @@ void ui_touch(UiState *s, int down, int x, int y, UiAction *act)
 		s->soft = 0;
 		s->softLatch = 0;
 		drag_cancel(s);
+		touch_reset_modes(s);
 		return;
 	}
 
@@ -1643,31 +2264,49 @@ void ui_touch(UiState *s, int down, int x, int y, UiAction *act)
 		s->dropArmed = 0;
 		s->softLatch &= (uint8_t)~UI_SOFT_DROP;
 		drag_cancel(s);
+		touch_reset_modes(s);
 		uint8_t soft = s->saver ? UI_SOFT_SAVER : 0;
 		if (soft != s->soft) { s->soft = soft; s->dirtyBot = 1; }
 		return;
 	}
 
-	if (s->menuOpen) {
+	if (s->menuOpen || s->ctOpen) {
 		s->touchOwner = -1;
 		s->dropArmed = 0;
 		s->softLatch &= (uint8_t)~UI_SOFT_DROP;
 		drag_cancel(s);
+		s->mapPress = 0;
+		s->cmdPress = -1;
 		if (s->soft) { s->soft = 0; s->dirtyBot = 1; }
-		menu_touch(s, down, edge, x, y, act);
+		if (s->menuOpen) menu_touch(s, down, edge, x, y, act);
+		else ct_touch(s, down, edge, x, y, act);
 		return;
 	}
+
+	if (s->cmdOpen) {
+		s->touchOwner = -1;
+		s->dropArmed = 0;
+		drag_cancel(s);
+		s->mapPress = 0;
+		if (s->soft & ~UI_SOFT_SAVER) { s->soft = 0; s->dirtyBot = 1; }
+		cmd_touch(s, down, edge, x, y);
+		return;
+	}
+
+	int showMap = ui_bottom_shows_map(s);
 
 	// Inventory gestures act when the stylus lifts, never before:
 	//   lifted where it went down          = tap (select / swap with the selected / hotbar)
 	//   dragged onto another slot          = swap the two
 	//   dragged onto the Drop button       = drop the stack
 	//   dragged anywhere else              = just select the item
-	if (!inv_usable(s)) drag_cancel(s);
+	// With the map on the bottom screen, holding still on it makes a waypoint.
+	if (!inv_usable(s) || showMap) drag_cancel(s);
+	if (!showMap && s->mapPress) { s->mapPress = 0; s->dirtyBot = 1; }
 	if (down && edge) {
 		s->touchOwner = -1;
 		drag_cancel(s);
-		int b = ui_button_at(x, y);
+		int b = ui_button_at(s, x, y);
 		if (b >= 0) {
 			s->touchOwner = (int8_t)b;
 			if (b == UI_BTN_DROP) {
@@ -1681,13 +2320,22 @@ void ui_touch(UiState *s, int down, int x, int y, UiAction *act)
 					s->dropArmed = 1;
 				}
 			} else if (b == UI_BTN_CHAT) {
-				s->chatWanted = 1;              // main.c opens the system keyboard
+				if (s->set.nCmds > 0) s->cmdOpen = 1;   // the list offers "Type a message" too
+				else s->chatWanted = 1;                 // main.c opens the system keyboard
 			} else if (b == UI_BTN_SAVER) {
 				ui_set_saver(s, 1);
 			}
 			s->dirtyBot = 1;
+		} else if (showMap) {
+			if (y < BMAP_H && can_make_waypoint(s)) {
+				s->mapPress = 1;
+				s->mapPressX = (int16_t)x;
+				s->mapPressY = (int16_t)y;
+				s->mapPressAt = s->nowMs;
+				s->dirtyBot = 1;
+			}
 		} else if (inv_usable(s)) {
-			int slot = ui_slot_at(x, y);
+			int slot = ui_slot_at(s, x, y);
 			if (slot >= 0) {
 				s->pressSlot = (int8_t)slot;
 				s->pressX = s->dragX = (int16_t)x;
@@ -1695,6 +2343,17 @@ void ui_touch(UiState *s, int down, int x, int y, UiAction *act)
 			}
 		}
 	} else if (down) {
+		if (s->mapPress) {
+			if (abs(x - s->mapPressX) > UI_INV_DRAG_PX || abs(y - s->mapPressY) > UI_INV_DRAG_PX) {
+				s->mapPress = 0;
+			} else if ((uint32_t)(s->nowMs - s->mapPressAt) >= UI_WP_HOLD_MS) {
+				bmap_to_block(s, s->mapPressX, s->mapPressY, &s->wpX, &s->wpZ);
+				s->wpWanted = 1;               // main.c asks for a name
+				s->mapPress = 0;
+				s->touchDead = 1;
+			}
+			s->dirtyBot = 1;                   // the hold ring grows
+		}
 		if (s->pressSlot >= 0) {
 			if (!s->dragging && s->inv[s->pressSlot].id != 0
 				&& (abs(x - s->pressX) > UI_INV_DRAG_PX || abs(y - s->pressY) > UI_INV_DRAG_PX)) {
@@ -1709,6 +2368,7 @@ void ui_touch(UiState *s, int down, int x, int y, UiAction *act)
 		}
 	} else {
 		s->touchOwner = -1;
+		if (s->mapPress) { s->mapPress = 0; s->dirtyBot = 1; }
 		if (s->pressSlot >= 0) {
 			int src = s->pressSlot, wasDrag = s->dragging;
 			s->pressSlot = -1;
@@ -1716,7 +2376,7 @@ void ui_touch(UiState *s, int down, int x, int y, UiAction *act)
 			if (!wasDrag) {
 				slot_tap(s, src, act);
 			} else {
-				int target = ui_slot_at(s->dragX, s->dragY);
+				int target = ui_slot_at(s, s->dragX, s->dragY);
 				s->dirtyBot = 1;
 				if (s->inv[src].id == 0) {
 					// the item left the slot while it was being carried: nothing to do
@@ -1727,7 +2387,7 @@ void ui_touch(UiState *s, int down, int x, int y, UiAction *act)
 					act->a = (uint8_t)src;
 					act->b = (uint8_t)target;
 					s->selSlot = -1;
-				} else if (ui_button_at(s->dragX, s->dragY) == UI_BTN_DROP) {
+				} else if (ui_button_at(s, s->dragX, s->dragY) == UI_BTN_DROP) {
 					act->type = UI_ACT_DROP;        // the whole stack
 					act->a = (uint8_t)src;
 					act->b = 0;
@@ -1743,10 +2403,10 @@ void ui_touch(UiState *s, int down, int x, int y, UiAction *act)
 	// button stays on (or very near) it.
 	uint8_t soft = s->saver ? UI_SOFT_SAVER : 0;
 	if (down && !s->saver) {
-		if (s->touchOwner == UI_BTN_PICK && in_button(UI_BTN_PICK, x, y, 6)) soft |= UI_SOFT_PICK;
-		if (s->touchOwner == UI_BTN_SWAP && in_button(UI_BTN_SWAP, x, y, 6)) soft |= UI_SOFT_SWAP;
+		if (s->touchOwner == UI_BTN_PICK && in_button(s, UI_BTN_PICK, x, y, 6)) soft |= UI_SOFT_PICK;
+		if (s->touchOwner == UI_BTN_SWAP && in_button(s, UI_BTN_SWAP, x, y, 6)) soft |= UI_SOFT_SWAP;
 		// Drop: only for the press that sent its action, and over once it slides off
-		if (s->dropArmed && s->touchOwner == UI_BTN_DROP && in_button(UI_BTN_DROP, x, y, 6)) soft |= UI_SOFT_DROP;
+		if (s->dropArmed && s->touchOwner == UI_BTN_DROP && in_button(s, UI_BTN_DROP, x, y, 6)) soft |= UI_SOFT_DROP;
 		else s->dropArmed = 0;
 	} else {
 		s->dropArmed = 0;
@@ -2222,9 +2882,39 @@ static void draw_title_screen(Surf *sf, const UiState *s)
 	text_center(sf, s, sf->w / 2, 40 + (4 - scale) * 4, name, WHITE, 1, scale);
 }
 
+// Marker for something off the map: an arrow on the screen edge pointing at
+// it, labelled with its name and distance. dx, dy = its offset in map pixels.
+static void draw_offmap(Surf *sf, const UiState *s, int64_t dx, int64_t dy, uint32_t col, const char *name)
+{
+	const int W = sf->w, H = sf->h, CX = W / 2, CY = H / 2;
+	const float L = 12.f, R = 12.f, T = 24.f, B = 26.f;
+	float fx = (float)dx, fy = (float)dy;
+	float t = 1e30f, k;
+	if (fx > 0.f) { k = ((float)(W - CX) - R) / fx; if (k < t) t = k; }
+	if (fx < 0.f) { k = ((float)CX - L) / -fx; if (k < t) t = k; }
+	if (fy > 0.f) { k = ((float)(H - CY) - B) / fy; if (k < t) t = k; }
+	if (fy < 0.f) { k = ((float)CY - T) / -fy; if (k < t) t = k; }
+	if (t > 1.f) t = 1.f;
+	int sx = CX + (int)(fx * t), sy = CY + (int)(fy * t);
+	draw_arrow(sf, sx, sy, atan2f(fx, -fy), 6, col, RGB(0x10, 0x10, 0x10));
+
+	float blocks = sqrtf(fx * fx + fy * fy) * 0.5f; // 2 px per block
+	char label[48];
+	if (blocks > 9999999.f) blocks = 9999999.f;
+	snprintf(label, sizeof(label), "%s %dm", name, (int)(blocks + 0.5f));
+	int tw = ui_text_width(s, label, 1);
+	int tx = sx - tw / 2, ty = sy - 18;
+	if (tx < 2) tx = 2;
+	if (tx > W - 3 - tw) tx = W - 3 - tw;
+	if (ty < 16) ty = sy + 10;
+	text(sf, s, tx, ty, label, WHITE, 1, 1);
+}
+
+// The map fills the surface (the top screen, or the bottom screen above the
+// button bar), north up, 2 px per block, the player in the middle.
 static void draw_map(Surf *sf, const UiState *s, int eye, float strength)
 {
-	const int W = UI_TOP_W, H = UI_TOP_H, CX = W / 2, CY = H / 2;
+	const int W = sf->w, H = sf->h, ST = sf->stride, CX = W / 2, CY = H / 2;
 	// World position in screen pixels (2 px per block, 1/16 block = 1/8 px).
 	int32_t ppx = FLOOR_SHR(s->px16, 3), ppz = FLOOR_SHR(s->pz16, 3);
 	int32_t x0 = ppx - CX, z0 = ppz - CY;
@@ -2260,9 +2950,9 @@ static void draw_map(Surf *sf, const UiState *s, int eye, float strength)
 	int32_t prevBz = 0;
 	for (int sy = 0; sy < H; sy++) {
 		int32_t bz = FLOOR_SHR(z0 + sy, 1);
-		uint8_t *p = sf->px + sy * W * 3;
+		uint8_t *p = sf->px + sy * ST * 3;
 		if (sy > 0 && bz == prevBz) {
-			memcpy(p, p - W * 3, (size_t)W * 3);
+			memcpy(p, p - ST * 3, (size_t)W * 3);
 			continue;
 		}
 		prevBz = bz;
@@ -2342,6 +3032,35 @@ static void draw_map(Surf *sf, const UiState *s, int eye, float strength)
 		if (sx < W) { p[0] = r[0]; p[1] = r[1]; p[2] = r[2]; }
 	}
 
+	// Waypoints (Xaero's Minimap), under the players.
+	if (s->set.flags & UI_SET_WAYPOINTS) {
+		for (int i = 0; i < s->nWaypoints; i++) {
+			const UiWaypoint *wp = &s->waypoints[i];
+			int64_t dx = (int64_t)wp->x * 2 + 1 - ppx, dy = (int64_t)wp->z * 2 + 1 - ppz;
+			uint32_t col = RGB(wp->r, wp->g, wp->b);
+			if (dx >= -(CX - 6) && dx <= CX - 6 && dy >= -(CY - 6) && dy <= CY - 6) {
+				int sx = CX + (int)dx, sy = CY + (int)dy;
+				for (int r = 0; r <= 5; r++) {             // diamond
+					fill_rect(sf, sx - (5 - r), sy - r, 2 * (5 - r) + 1, 1, RGB(0x10, 0x10, 0x10));
+					fill_rect(sf, sx - (5 - r), sy + r, 2 * (5 - r) + 1, 1, RGB(0x10, 0x10, 0x10));
+					if (r < 5) {
+						fill_rect(sf, sx - (4 - r), sy - r, 2 * (4 - r) + 1, 1, col);
+						fill_rect(sf, sx - (4 - r), sy + r, 2 * (4 - r) + 1, 1, col);
+					}
+				}
+				const char *label = wp->initials[0] ? wp->initials : wp->name;
+				int tw = ui_text_width(s, label, 1);
+				int tx = sx - tw / 2, ty = sy - 16;
+				if (tx < 2) tx = 2;
+				if (tx > W - 3 - tw) tx = W - 3 - tw;
+				if (ty < 2) ty = sy + 8;
+				text(sf, s, tx, ty, label, WHITE, 1, 1);
+			} else {
+				draw_offmap(sf, s, dx, dy, col, wp->name[0] ? wp->name : wp->initials);
+			}
+		}
+	}
+
 	// Other players.
 	for (int i = 0; i < s->nPlayers; i++) {
 		const UiPlayer *pl = &s->players[i];
@@ -2360,38 +3079,24 @@ static void draw_map(Surf *sf, const UiState *s, int eye, float strength)
 			if (ty < 2) ty = sy + 7;
 			text(sf, s, tx, ty, pl->name, WHITE, 1, 1);
 		} else {
-			// Off the map: arrow on the screen edge pointing at them.
-			const float L = 12.f, R = 12.f, T = 24.f, B = 26.f;
-			float fx = (float)dx, fy = (float)dy;
-			float t = 1e30f, k;
-			if (fx > 0.f) { k = ((float)(W - CX) - R) / fx; if (k < t) t = k; }
-			if (fx < 0.f) { k = ((float)CX - L) / -fx; if (k < t) t = k; }
-			if (fy > 0.f) { k = ((float)(H - CY) - B) / fy; if (k < t) t = k; }
-			if (fy < 0.f) { k = ((float)CY - T) / -fy; if (k < t) t = k; }
-			if (t > 1.f) t = 1.f;
-			int sx = CX + (int)(fx * t), sy = CY + (int)(fy * t);
-			draw_arrow(sf, sx, sy, atan2f(fx, -fy), 6, col, RGB(0x10, 0x10, 0x10));
-
-			float blocks = sqrtf(fx * fx + fy * fy) * 0.5f; // 2 px per block
-			char label[40];
-			if (blocks > 9999999.f) blocks = 9999999.f;
-			snprintf(label, sizeof(label), "%s %dm", pl->name, (int)(blocks + 0.5f));
-			int tw = ui_text_width(s, label, 1);
-			int tx = sx - tw / 2, ty = sy - 18;
-			if (tx < 2) tx = 2;
-			if (tx > W - 3 - tw) tx = W - 3 - tw;
-			if (ty < 16) ty = sy + 10;
-			text(sf, s, tx, ty, label, WHITE, 1, 1);
+			draw_offmap(sf, s, dx, dy, col, pl->name);
 		}
 	}
 
 	// The player.
 	draw_arrow(sf, CX, CY, (float)s->yaw * (2.f * PI_F / 256.f), 8, WHITE, RGB(0x18, 0x18, 0x18));
 
-	// HUD.
-	char buf[64];
-	snprintf(buf, sizeof(buf), "X: %d  Y: %d  Z: %d", (int)FLOOR_SHR(s->px16, 4), (int)s->py, (int)FLOOR_SHR(s->pz16, 4));
-	text(sf, s, 4, 4, buf, WHITE, 1, 1);
+	// HUD: coordinates and compass letters (optional), hearts and food.
+	if (s->set.flags & UI_SET_COORDS) {
+		char buf[64];
+		snprintf(buf, sizeof(buf), "X: %d  Y: %d  Z: %d", (int)FLOOR_SHR(s->px16, 4), (int)s->py, (int)FLOOR_SHR(s->pz16, 4));
+		text(sf, s, 4, 4, buf, WHITE, 1, 1);
+		const uint32_t cc = RGB(0xE0, 0xE0, 0xE0);
+		text_center(sf, s, CX, 16, "N", cc, 1, 1);   // below the coordinates
+		text_center(sf, s, CX, H - 26, "S", cc, 1, 1);
+		text(sf, s, 4, CY - 4, "W", cc, 1, 1);
+		text(sf, s, W - 4 - ui_text_width(s, "E", 1), CY - 4, "E", cc, 1, 1);
+	}
 
 	int hp = s->health > 20 ? 20 : s->health;
 	for (int i = 0; i < 10; i++) {
@@ -2580,13 +3285,35 @@ int ui_title_showing(const UiState *s)
 
 int ui_top_is_map(const UiState *s)
 {
-
-	return s->mode == UI_MODE_CONNECTED && s->haveState && (s->flags & UI_FLAG_IN_WORLD);
+	return in_world(s) && s->set.top == UI_SCR_MAP;
 }
 
 int ui_top_wants_stereo(const UiState *s)
 {
-	return ui_top_is_map(s) || ui_menu_active(s) || s->mode == UI_MODE_CHOOSER;
+	if (in_world(s)) return ui_top_is_map(s);
+	return ui_menu_active(s) || s->mode == UI_MODE_CHOOSER;
+}
+
+static void draw_inventory(Surf *sf, const UiState *s);
+
+// The inventory on the top screen (settings: top = Inventory): look only,
+// centred, the same 320 x 202 panel as on the bottom screen.
+static void draw_top_inventory(Surf *sf, const UiState *s)
+{
+	draw_dirt(sf, s, 0, 0, sf->w, sf->h, 0);
+	if (!s->haveInv) {
+		text_center(sf, s, sf->w / 2, 110, "Loading inventory...", WHITE, 1, 1);
+		return;
+	}
+	Surf v = *sf;
+	int ox = (UI_TOP_W - UI_BOT_W) / 2, oy = (UI_TOP_H - UI_PANEL_H) / 2;
+	v.px = sf->px + (oy * sf->stride + ox) * 3;
+	v.w = UI_BOT_W;
+	v.h = UI_PANEL_H;
+	v.cx0 = v.cy0 = 0;
+	v.cx1 = v.w;
+	v.cy1 = v.h;
+	draw_inventory(&v, s);
 }
 
 void ui_draw_top(const UiState *s, uint8_t *rgb)
@@ -2632,8 +3359,10 @@ void ui_draw_top_eye(const UiState *s, uint8_t *rgb, int eye, float strength)
 		text_center(sf, s, cx, 212, "Hold START + SELECT to exit", grey, 1, 1);
 		break;
 	default:
-		if (s->haveState && (s->flags & UI_FLAG_IN_WORLD)) {
-			draw_map(sf, s, eye, strength);
+		if (in_world(s)) {
+			if (s->set.top == UI_SCR_MAP) draw_map(sf, s, eye, strength);
+			else if (s->set.top == UI_SCR_INV) draw_top_inventory(sf, s);
+			else fill_rect(sf, 0, 0, sf->w, sf->h, BLACK);   // Off: the backlight is off too
 		} else if (s->menuOpen && s->menu.isTitle) {
 			draw_title_top(sf, s, eye, strength);
 		} else if (s->menuOpen) {
@@ -2790,7 +3519,7 @@ static void draw_inventory(Surf *sf, const UiState *s)
 
 	for (int i = 0; i < UI_SLOTS; i++) {
 		int x, y;
-		ui_slot_rect(i, &x, &y);
+		ui_slot_rect(s, i, &x, &y);
 		draw_slot_bg(sf, s, x, y);
 		const UiSlot *sl = &s->inv[i];
 		int ix = x + 1, iy = y + 1;
@@ -2806,7 +3535,7 @@ static void draw_inventory(Surf *sf, const UiState *s)
 	// Selected hotbar slot: white selector frame with a dark rim.
 	if (s->hotbarSel <= 8) {
 		int x, y;
-		ui_slot_rect(s->hotbarSel, &x, &y);
+		ui_slot_rect(s, s->hotbarSel, &x, &y);
 		if (skin_has(s, UI_SK_HOTBAR_SEL)) {
 			// The 24x24 frame at 2x would be 48 px and cover the neighbours' item
 			// counts (slots are 34 px, not 40): keep its corners and edges at 2x but
@@ -2830,10 +3559,10 @@ static void draw_inventory(Surf *sf, const UiState *s)
 
 	if (drag) {
 		// where it would land
-		int target = ui_slot_at(s->dragX, s->dragY);
+		int target = ui_slot_at(s, s->dragX, s->dragY);
 		if (target >= 0 && target != s->pressSlot) {
 			int x, y;
-			ui_slot_rect(target, &x, &y);
+			ui_slot_rect(s, target, &x, &y);
 			blend_rect(sf, x + 1, y + 1, 32, 32, WHITE, 96);
 			frame_rect(sf, x, y, UI_SLOT, UI_SLOT, 2, WHITE);
 		}
@@ -2842,7 +3571,7 @@ static void draw_inventory(Surf *sf, const UiState *s)
 
 	if (s->selSlot >= 0 && s->selSlot < UI_SLOTS) {
 		int x, y;
-		ui_slot_rect(s->selSlot, &x, &y);
+		ui_slot_rect(s, s->selSlot, &x, &y);
 		frame_rect(sf, x, y, UI_SLOT, UI_SLOT, 1, WHITE);
 		const UiSlot *sl = &s->inv[s->selSlot];
 		const UiIcon *ic = sl->id < UI_MAX_ICONS ? s->icons[sl->id] : NULL;
@@ -2855,6 +3584,186 @@ static void draw_inventory(Surf *sf, const UiState *s)
 			label = fallback;
 		}
 		draw_tooltip(sf, s, x, y, label);
+	}
+}
+
+// ---- container mode (1x: GUI pixels = 3DS pixels) ----
+// One stack at 1x. (x, y) = top-left of its 16x16 area.
+static void draw_item_small(Surf *sf, const UiState *s, const UiCtSlot *sl, int x, int y)
+{
+	const UiIcon *ic = sl->id < UI_MAX_ICONS ? s->icons[sl->id] : NULL;
+	if (ic && ic->have) {
+		for (int iy = 0; iy < 16; iy++) {
+			for (int ix = 0; ix < 16; ix++) {
+				const uint8_t *q = &ic->rgba[(iy * 16 + ix) * 4];
+				if (q[3] < 128) continue;
+				int r = q[0], g = q[1], b = q[2];
+				if (sl->flags & 1) {
+					int a = ((ix + iy) % 6) < 2 ? 120 : 40;
+					r = (r * (255 - a) + 0xB0 * a) / 255;
+					g = (g * (255 - a) + 0x50 * a) / 255;
+					b = (b * (255 - a) + 0xFF * a) / 255;
+				}
+				px_set(sf, x + ix, y + iy, RGB(r, g, b));
+			}
+		}
+	} else {
+		fill_rect(sf, x + 3, y + 3, 10, 10, RGB(0x55, 0x55, 0x55));
+		fill_rect(sf, x + 4, y + 4, 8, 8, RGB(0x7A, 0x7A, 0x7A));
+	}
+	if (sl->damage) {
+		int bw = (sl->damage * 13 + 127) / 255;
+		if (bw < 1) bw = 1;
+		fill_rect(sf, x + 2, y + 13, 13, 2, BLACK);
+		fill_rect(sf, x + 2, y + 13, bw, 1, hsv(sl->damage * 120 / 255, 255, 255));
+	}
+	if (sl->count != 1) {
+		char num[8];
+		snprintf(num, sizeof(num), "%d", (int)sl->count);
+		int tw = ui_text_width(s, num, 1);
+		text(sf, s, x + 17 - tw, y + 9, num, WHITE, 1, 1);
+	}
+}
+
+static void draw_ct_slot_bg(Surf *sf, const UiState *s, int x, int y)
+{
+	if (skin_has(s, UI_SK_SLOT)) {
+		nine_slice(sf, s, UI_SK_SLOT, x, y, 18, 18, 1, SKIN_TEST);
+		return;
+	}
+	fill_rect(sf, x, y, 18, 18, RGB(0x8B, 0x8B, 0x8B));
+	fill_rect(sf, x, y, 17, 1, RGB(0x37, 0x37, 0x37));
+	fill_rect(sf, x, y, 1, 17, RGB(0x37, 0x37, 0x37));
+	fill_rect(sf, x + 1, y + 17, 17, 1, WHITE);
+	fill_rect(sf, x + 17, y + 1, 1, 17, WHITE);
+}
+
+static const char *item_name(const UiState *s, uint16_t id, char *fallback, size_t cap)
+{
+	const UiIcon *ic = id < UI_MAX_ICONS ? s->icons[id] : NULL;
+	if (ic && ic->have && ic->name[0]) return ic->name;
+	snprintf(fallback, cap, "Item #%d", (int)id);
+	return fallback;
+}
+
+static void draw_container(Surf *sf, const UiState *s)
+{
+	const UiContainer *c = &s->ct;
+	int px, py;
+	ct_panel_origin(s, &px, &py);
+	if (skin_has(s, UI_SK_PANEL)) nine_slice(sf, s, UI_SK_PANEL, px, py, c->w, c->h, 1, SKIN_TEST);
+	else draw_panel(sf, px, py, c->w, c->h);
+	text(sf, s, px + 8, py + 6, c->title, RGB(0x40, 0x40, 0x40), 0, 1);
+
+	int drag = s->ctDragging == 1 && s->ctPress >= 0 && s->ctPress < c->total && c->slots[s->ctPress].id != 0;
+	int target = drag ? ct_slot_at(s, s->dragX, s->dragY) : -1;
+	for (int i = 0; i < c->total; i++) {
+		int x, y;
+		ui_ct_slot_rect(s, i, &x, &y);
+		draw_ct_slot_bg(sf, s, x, y);
+		const UiCtSlot *sl = &c->slots[i];
+		if (drag && i == s->ctPress) {
+			blend_rect(sf, x + 1, y + 1, 16, 16, BLACK, 70);   // its item is in the air
+			continue;
+		}
+		if (sl->id) draw_item_small(sf, s, sl, x + 1, y + 1);
+		if (i == s->ctPress && !drag) blend_rect(sf, x + 1, y + 1, 16, 16, WHITE, 110);
+		if (i == target && target != s->ctPress) frame_rect(sf, x, y, 18, 18, 1, WHITE);
+	}
+
+	static const char *const labels[UI_CT_BTN_COUNT] = {"Take all", "Store all", "Store same"};
+	for (int i = 0; i < UI_CT_BTN_COUNT; i++) {
+		int x, y, w, h;
+		if (ui_ct_button_rect(s, i, &x, &y, &w, &h)) draw_button(sf, s, x, y, w, h, labels[i], s->ctBtn == i);
+	}
+
+	if (s->ctScroll > 0 || ct_max_scroll(s) > s->ctScroll) {
+		// scroll position, on the edge away from the buttons
+		int max = ct_max_scroll(s), barH = UI_BOT_H * UI_BOT_H / c->h;
+		int bx = left_handed(s) ? UI_BOT_W - 4 : 1, by = max ? (UI_BOT_H - barH) * s->ctScroll / max : 0;
+		fill_rect(sf, bx, 0, 3, UI_BOT_H, RGB(0x20, 0x20, 0x20));
+		fill_rect(sf, bx, by, 3, barH, RGB(0xC0, 0xC0, 0xC0));
+	}
+
+	if (drag) {
+		int ix = s->dragX - 8, iy = s->dragY - 8;
+		if (target < 0 && !ct_in_panel(s, s->dragX, s->dragY) && ct_button_at(s, s->dragX, s->dragY) < 0) {
+			const char *t = "Throw";
+			int tw = ui_text_width(s, t, 1), tx = s->dragX - tw / 2;
+			if (tx < 2) tx = 2;
+			if (tx > UI_BOT_W - 2 - tw) tx = UI_BOT_W - 2 - tw;
+			text(sf, s, tx, iy < 14 ? iy + 20 : iy - 12, t, RGB(0xFF, 0x80, 0x80), 1, 1);
+		}
+		blend_rect(sf, ix + 2, iy + 2, 16, 16, BLACK, 70);
+		draw_item_small(sf, s, &c->slots[s->ctPress], ix, iy);
+	} else if (s->ctPress >= 0 && s->ctPress < c->total && c->slots[s->ctPress].id) {
+		int x, y;
+		char fb[24];
+		ui_ct_slot_rect(s, s->ctPress, &x, &y);
+		draw_tooltip(sf, s, x - (UI_SLOT - 18) / 2, y, item_name(s, c->slots[s->ctPress].id, fb, sizeof(fb)));
+	}
+}
+
+// ---- quick-command list ----
+static void draw_cmd_list(Surf *sf, const UiState *s)
+{
+	int x, y, w, h;
+	blend_rect(sf, 0, 0, UI_BOT_W, UI_BTN_Y - 2, BLACK, 120);
+	for (int r = 0; ui_cmd_row_rect(s, r, &x, &y, &w, &h); r++) {
+		const char *label = r == 0 ? "Type a message..." : s->set.cmds[r - 1].label;
+		char fb[UI_CMD_LABEL + 1];
+		if (r > 0 && !label[0]) {
+			// no label: the start of the command itself
+			copy_text(fb, sizeof(fb), s->set.cmds[r - 1].text);
+			label = fb;
+		}
+		draw_button(sf, s, x, y, w, h, label, s->cmdPress == r);
+	}
+}
+
+// ---- waiting screen help ----
+static void draw_waiting_help(Surf *sf, const UiState *s)
+{
+	const uint32_t grey = RGB(0xA0, 0xA0, 0xA0), yellow = RGB(0xFF, 0xFF, 0x55);
+	int cx = UI_BOT_W / 2;
+	text_center(sf, s, cx, 16, "No game found yet. Check that:", yellow, 1, 1);
+	text_center(sf, s, cx, 36, "- Minecraft runs with the mod installed", WHITE, 1, 1);
+	text_center(sf, s, cx, 50, "- the PC and the 3DS use the same Wi-Fi", WHITE, 1, 1);
+	text_center(sf, s, cx, 64, "- the PC's firewall lets Java use UDP", WHITE, 1, 1);
+	text_center(sf, s, cx, 78, "  ports 8889 and 8890", WHITE, 1, 1);
+	text_center(sf, s, cx, 100, "Guest networks and some routers block", grey, 1, 1);
+	text_center(sf, s, cx, 114, "discovery: then enter the PC's address", grey, 1, 1);
+	text_center(sf, s, cx, 128, "(shown in the mod's settings).", grey, 1, 1);
+	if (s->pcAddr[0]) {
+		char line[48];
+		snprintf(line, sizeof(line), "Calling %s...", s->pcAddr);
+		text_center(sf, s, cx, 152, line, WHITE, 1, 1);
+	}
+	int x, y, w, h;
+	ui_help_button_rect(&x, &y, &w, &h);
+	draw_button(sf, s, x, y, w, h, "Enter PC address", s->helpPress ? 1 : 0);
+	char line[64];
+	snprintf(line, sizeof(line), "This 3DS: %s", s->ipText);
+	text_center(sf, s, cx, 222, line, grey, 1, 1);
+}
+
+// ---- the map on the bottom screen (above the button bar) ----
+static void draw_bottom_map(Surf *sf, const UiState *s)
+{
+	Surf m = *sf;
+	m.h = BMAP_H;
+	if (m.cy1 > m.h) m.cy1 = m.h;
+	draw_map(&m, s, 0, 0.f);
+	if (s->mapPress) {
+		// hold ring: fills up while the stylus stays down
+		uint32_t held = s->nowMs - s->mapPressAt;
+		if (held > UI_WP_HOLD_MS) held = UI_WP_HOLD_MS;
+		int segs = (int)(held * 16 / UI_WP_HOLD_MS);
+		for (int i = 0; i < 16; i++) {
+			float a = (float)i * (2.f * PI_F / 16.f);
+			int x = s->mapPressX + (int)(sinf(a) * 12.f), y = s->mapPressY - (int)(cosf(a) * 12.f);
+			fill_rect(&m, x - 1, y - 1, 3, 3, i < segs ? WHITE : RGB(0x30, 0x30, 0x30));
+		}
 	}
 }
 
@@ -2873,6 +3782,10 @@ void ui_draw_bottom(const UiState *s, uint8_t *rgb)
 		text_center(sf, s, cx, 110, "Press START to exit", WHITE, 1, 1);
 		return;
 	case UI_MODE_WAITING:
+		if (ui_help_showing(s)) {
+			draw_waiting_help(sf, s);
+			return;
+		}
 		text_center(sf, s, cx, 84, "Start Minecraft with the Controlcraft3DS mod", WHITE, 1, 1);
 		text_center(sf, s, cx, 98, "on a PC on the same Wi-Fi network.", WHITE, 1, 1);
 		snprintf(line, sizeof(line), "This 3DS: %s  UDP port 8889", s->ipText);
@@ -2893,8 +3806,14 @@ void ui_draw_bottom(const UiState *s, uint8_t *rgb)
 		draw_menu_bottom(sf, s);
 		return;
 	}
+	if (s->ctOpen) {
+		draw_container(sf, s);    // the container replaces the inventory and the button bar
+		return;
+	}
 
-	if (s->haveState && (s->flags & UI_FLAG_IN_WORLD) && s->haveInv) {
+	if (ui_bottom_shows_map(s)) {
+		draw_bottom_map(sf, s);
+	} else if (s->haveState && (s->flags & UI_FLAG_IN_WORLD) && s->haveInv) {
 		draw_inventory(sf, s);
 	} else {
 		const char *msg = !s->haveState ? "Connected to Minecraft..."
@@ -2905,25 +3824,34 @@ void ui_draw_bottom(const UiState *s, uint8_t *rgb)
 	static const char *const labels[UI_BTN_COUNT] = {"Perspective", "Swap hands", "Drop", "Chat", "Battery saver"};
 	for (int i = 0; i < UI_BTN_COUNT; i++) {
 		int x, y, w, h, state = 0;
-		ui_button_rect(i, &x, &y, &w, &h);
+		ui_button_rect(s, i, &x, &y, &w, &h);
 		uint8_t soft = ui_soft_bits(s);
 		if (i == UI_BTN_PICK && (soft & UI_SOFT_PICK)) state = 1;
 		if (i == UI_BTN_SWAP && (soft & UI_SOFT_SWAP)) state = 1;
 		if (i == UI_BTN_DROP) {
 			// while an item is carried the button is a drop target
-			if (drag_active(s)) state = ui_button_at(s->dragX, s->dragY) == UI_BTN_DROP ? 1 : 0;
+			if (drag_active(s)) state = ui_button_at(s, s->dragX, s->dragY) == UI_BTN_DROP ? 1 : 0;
 			else if (soft & UI_SOFT_DROP) state = 1;
 			else if (drop_slot(s) < 0) state = 2;
 		}
+		if (i == UI_BTN_CHAT && s->cmdOpen) state = 1;
 		draw_button(sf, s, x, y, w, h, labels[i], state);
 	}
+	if (s->cmdOpen) draw_cmd_list(sf, s);
 	draw_drag(sf, s);
 }
 
 // =============================================================================
 // Outgoing packets
 // =============================================================================
-int ui_build_action(uint8_t *out, uint8_t seq, const UiAction *act, const char *text, int textLen)
+static void wr16(uint8_t *p, unsigned v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
+static void wr32(uint8_t *p, int32_t v)
+{
+	uint32_t u = (uint32_t)v;
+	p[0] = (uint8_t)u; p[1] = (uint8_t)(u >> 8); p[2] = (uint8_t)(u >> 16); p[3] = (uint8_t)(u >> 24);
+}
+
+int ui_build_action(uint8_t *out, uint8_t seq, const UiAction *act, const char *text, int textLen, int proto)
 {
 	int len = 8;
 	memcpy(out, "3DSA", 4);
@@ -2931,18 +3859,50 @@ int ui_build_action(uint8_t *out, uint8_t seq, const UiAction *act, const char *
 	out[5] = act->type;
 	out[6] = act->a;
 	out[7] = act->b;
-	if (act->type == UI_ACT_MENU_TAP || act->type == UI_ACT_MENU_TEXT || act->type == UI_ACT_CHAT) {
-		out[8] = (uint8_t)act->layout;
-		out[9] = (uint8_t)(act->layout >> 8);
-		len = 10;
+	if (textLen < 0 || !text) textLen = 0;
+	switch (act->type) {
+	case UI_ACT_MENU_TAP:
+	case UI_ACT_MENU_TEXT: {
+		// protocol 4: the item index's high byte follows the layout
+		int head = proto >= 4 ? 11 : 10;
+		out[6] = (uint8_t)act->item;
+		wr16(out + 8, act->layout);
+		if (proto >= 4) out[10] = (uint8_t)(act->item >> 8);
+		len = head;
+		if (act->type == UI_ACT_MENU_TEXT) {
+			if (textLen > UI_KB_MAX_TEXT) textLen = UI_KB_MAX_TEXT;
+			out[7] = (uint8_t)textLen;
+			if (textLen) memcpy(out + head, text, (size_t)textLen);
+			len = head + textLen;
+		}
+		break;
 	}
-	if (act->type == UI_ACT_MENU_TEXT || act->type == UI_ACT_CHAT) {
-		int max = act->type == UI_ACT_CHAT ? UI_CHAT_MAX_TEXT : UI_KB_MAX_TEXT;
-		if (textLen < 0 || !text) textLen = 0;
-		if (textLen > max) textLen = max;
+	case UI_ACT_CHAT:
+		if (textLen > UI_CHAT_MAX_TEXT) textLen = UI_CHAT_MAX_TEXT;
+		wr16(out + 8, act->layout);
 		out[7] = (uint8_t)textLen;
 		if (textLen) memcpy(out + 10, text, (size_t)textLen);
 		len = 10 + textLen;
+		break;
+	case UI_ACT_CONTAINER:
+		out[7] = 0;
+		wr16(out + 8, act->layout);
+		wr16(out + 10, act->s1);
+		wr16(out + 12, act->s2);
+		len = 14;
+		break;
+	case UI_ACT_WAYPOINT:
+		if (textLen > UI_WP_MAX_NAME) textLen = UI_WP_MAX_NAME;
+		out[6] = 0;
+		out[7] = (uint8_t)textLen;
+		wr16(out + 8, 0);
+		wr32(out + 10, act->x);
+		wr32(out + 14, act->z);
+		if (textLen) memcpy(out + 18, text, (size_t)textLen);
+		len = 18 + textLen;
+		break;
+	default:
+		break;
 	}
 	return len;
 }
