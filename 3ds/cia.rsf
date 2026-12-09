@@ -5,7 +5,7 @@ BasicInfo:
   CompanyCode             : "00"
   ProductCode             : "CTR-H-CC3D"
   ContentType             : Application
-  Logo                    : None
+  Logo                    : None   # replaced by logo/blank.lz11 (make_cia.sh -logo): a CIA with no logo at all does not launch
 
 TitleInfo:
   UniqueId                : 0xCC3D5
