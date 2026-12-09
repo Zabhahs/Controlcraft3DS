@@ -1,0 +1,138 @@
+# Controlcraft3DS
+
+Play Minecraft: Java Edition with a New Nintendo 3DS as a wireless controller
+and second screen. The 3DS talks over Wi-Fi straight to a small Fabric mod,
+which hands its input to [Controlify](https://modrinth.com/mod/controlify) as a
+real controller. No drivers, nothing installed system-wide on the PC.
+
+- **Controller:** circle pad, C-stick, every button, with Nintendo button prompts in game.
+- **Top screen:** live map of the chunks around you, with you and other players on it (an edge arrow and distance when they are off the map). Push the 3D slider up and the terrain gets real depth.
+- **Bottom screen:** your inventory. Tap to move, select and drop items.
+- **Menus:** whenever a Minecraft menu is open (title screen, world and server lists, options, pause menu, menus from other mods) it appears on the 3DS as touch buttons, with an overview on the top screen that floats in 3D. Text boxes (server address, world name) open the 3DS keyboard.
+- **Matches your resource pack:** font, buttons, slots, tooltips, hearts and item icons come from the packs you have loaded, and are kept on the SD card so each pack is only transferred once.
+- **Battery saver:** one tap turns both screens off and leaves a pure controller.
+
+> Not tested on real hardware yet at the time of the first release: the PC side
+> is verified end to end against a simulated 3DS, and the 3DS screens are
+> verified by rendering them on a PC. Please open an issue with what you see.
+
+## What you need
+
+| | |
+| --- | --- |
+| Handheld | New Nintendo 3DS / 3DS XL / 2DS XL with custom firmware (Luma3DS) and the Homebrew Launcher. An old 3DS works without C-stick, ZL and ZR. |
+| Game | Minecraft: Java Edition **26.3** with [Fabric Loader](https://fabricmc.net/use/) 0.19 or newer |
+| Required mods | **[Controlify](https://modrinth.com/mod/controlify) 3.5.x** (and its own requirement, YetAnotherConfigLib) and **[Fabric API](https://modrinth.com/mod/fabric-api)** |
+| Network | PC and 3DS on the same Wi-Fi network |
+
+## Install
+
+Download the files from the [latest release](../../releases/latest).
+
+**PC**
+
+1. Install Fabric Loader, Fabric API and Controlify for Minecraft 26.3 if you have not already.
+2. Put `controlcraft3ds-1.0.0.jar` in your `.minecraft/mods` folder.
+
+**3DS** (either way)
+
+- Homebrew Launcher: copy `Controlcraft3DS.3dsx` to `sdmc:/3ds/Controlcraft3DS/` on the SD card.
+- HOME Menu icon with a 3D banner: install `Controlcraft3DS.cia` with FBI, or scan this code with FBI's "Remote Install > Scan QR Code":
+
+  ![QR code for the CIA](qr.png)
+
+  The Homebrew Launcher build is the safer first choice: the HOME Menu banner has not been seen on a real console yet. If the HOME Menu ever misbehaves after installing, delete the title in FBI (Titles > Controlcraft > Delete).
+
+## Play
+
+1. Connect the 3DS and the PC to the same Wi-Fi network.
+2. Start Minecraft.
+3. Start Controlcraft3DS on the 3DS. **That is all: they find each other and connect by themselves**, and Controlify shows "New Nintendo 3DS" as connected. The title screen appears on the 3DS, so you can pick a world or server from there.
+4. Hold START + SELECT on the 3DS to quit.
+
+If they do not find each other (some routers block broadcasts between devices),
+type the address shown on the 3DS into `.minecraft/config/threedspad.properties`
+as `ip=192.168.x.x` and restart the game. The first time, Windows may ask
+whether Java may use the network: allow it for private networks.
+
+## Controls
+
+These are the defaults. Change them in Controlify's settings like any controller.
+
+| 3DS | Minecraft |
+| --- | --- |
+| Circle pad / C-stick | Move / look |
+| A / B | Jump (confirm in menus) / sneak (back in menus) |
+| X / Y | Inventory / sprint |
+| R / L | Attack-mine / use-place |
+| ZR / ZL | Next / previous hotbar slot |
+| D-pad up / down / right | Chat / drop / radial menu |
+| START / SELECT | Pause / change perspective |
+| Touch "Pick block", "Swap hands" | Pick block / swap hands (they stand in for stick clicks) |
+| Touch a slot, then another | Swap those two slots |
+| Touch the same hotbar slot twice | Hold that slot |
+| Touch a slot, then "Drop" | Drop the stack |
+| Touch "Battery saver" | Screens off, controller only. Touch the screen to come back. |
+| In menus: tap a button | Presses it |
+| In menus: tap a world or server | Selects it; tap it again to join |
+| In menus: drag | Scrolls; on a slider, moves it |
+| In menus: tap a text box | Opens the 3DS keyboard |
+
+## Things to know
+
+- The map shows what your game has loaded, so it reaches as far as your render
+  distance, and other players appear only while the server is sending them to
+  your game anyway. Nothing is revealed that your client does not already have.
+- In the Nether the map shows the cave floor around your height rather than the bedrock roof.
+- Item icons are built from texture files. Full blocks are drawn as cubes; a few
+  specially rendered items (banners, heads, shields, beds...) get a plain stand-in.
+- If two PCs on the network run the mod, the 3DS stays with the first one that answers until that game closes.
+- Inventory taps are ignored while another container (chest, crafting table) is open.
+- Very long lists (more than about 90 entries, such as every key binding) are cut off on the 3DS; use the controller to reach the rest.
+- The 3DS keeps up to 8 resource-pack sets in `sdmc:/3ds/controlcraft3ds/packs/` and replaces the least recently used one by itself.
+- For the longest battery life: lower the 3DS brightness, keep the 3D slider down, and use battery saver when you do not need the screens. The app never enables the New 3DS's faster CPU mode.
+
+## Other games
+
+`pc/3dspad.ps1` is a fallback that maps the 3DS to keyboard and mouse for any
+Windows game (run `Start-3DSPad.bat`). It needs no mod, and gives no map or inventory.
+
+## Building from source
+
+**Mod** (Java 25 JDK; Gradle downloads itself). The mod compiles against
+Controlify, which is not redistributed here: download
+`controlify-3.5.3+mc26.3-universal.jar` and
+`yet_another_config_lib_v3-3.9.7+26.3-fabric.jar` into `mod/libs/` first.
+
+    cd mod
+    gradlew build
+
+The built mod is `mod/build/libs/controlcraft3ds-1.0.0.jar`. `gradlew runClientGameTest` launches the game with a simulated 3DS and checks
+the whole PC side: link, Controlify controller, glyphs, bindings, map,
+inventory, icons, touch actions, menus, text entry, joining a world and the skin.
+
+**3DS app** (devkitPro with devkitARM, libctru and 3dstools):
+
+    cd 3ds
+    make
+
+`sh tools/run_render_test.sh` renders every 3DS screen on the PC and fuzzes the
+packet parsers and the SD cache. `sh tools/make_cia.sh` builds the installable
+`.cia` (needs `makerom` and `bannertool` on the PATH; the 3D banner model is
+generated by `banner/make_banner_model.py`).
+
+`PROTOCOL.md` documents the UDP protocol between the two halves.
+
+### Controlify versions
+
+Only `ControlifyBridge.java` and one mixin accessor touch Controlify's
+internals; the button glyphs, default bindings and controller icon are plain
+resource files. For Controlify 4.x the same hooks exist under new names
+(`ControllerImpl`, `impl.driver.Driver`, a public
+`ControllerManager.addController`) and the resource folder `controllers/`
+became `controller/`, so the port is that one class plus moving three files.
+
+## Licence
+
+MIT. Not affiliated with Mojang, Microsoft or Nintendo. No game assets are
+included: everything the 3DS shows is read from your own game at run time.

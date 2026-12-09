@@ -1,0 +1,22 @@
+{
+	"schemaVersion": 1,
+	"id": "threedspad",
+	"version": "${version}",
+	"name": "Controlcraft3DS",
+	"description": "Use a New Nintendo 3DS as a Controlify controller over Wi-Fi, with a live map and inventory on its screens.",
+	"authors": ["Controlcraft3DS contributors"],
+	"license": "MIT",
+	"environment": "client",
+	"entrypoints": {
+		"client": ["threedspad.ThreeDSPadClient"],
+		"controlify": ["threedspad.ControlifyHook"]
+	},
+	"mixins": ["threedspad.mixins.json"],
+	"depends": {
+		"fabricloader": ">=0.19",
+		"minecraft": "~26.3",
+		"java": ">=25",
+		"fabric-api": "*",
+		"controlify": ">=3.5.0 <3.6.0"
+	}
+}

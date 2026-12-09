@@ -1,0 +1,9 @@
+{
+	"required": true,
+	"package": "threedspad.mixin",
+	"compatibilityLevel": "JAVA_25",
+	"client": ["ControllerManagerAccess", "SliderAccess"],
+	"injectors": {
+		"defaultRequire": 1
+	}
+}

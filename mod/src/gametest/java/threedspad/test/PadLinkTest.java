@@ -1,0 +1,372 @@
+package threedspad.test;
+
+import java.awt.image.BufferedImage;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.BooleanSupplier;
+
+import javax.imageio.ImageIO;
+
+import dev.isxander.controlify.Controlify;
+import dev.isxander.controlify.controller.ControllerEntity;
+import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
+import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
+import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.client.gui.screens.DirectJoinServerScreen;
+import net.minecraft.client.gui.screens.PauseScreen;
+import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.client.gui.screens.multiplayer.JoinMultiplayerScreen;
+import net.minecraft.client.gui.screens.worldselection.SelectWorldScreen;
+import net.minecraft.client.multiplayer.ServerData;
+import net.minecraft.world.item.Items;
+import threedspad.ControlifyBridge;
+
+/**
+ * End-to-end check of the PC side with a simulated 3DS: the link, the
+ * Controlify controller, glyphs/bindings, the map, inventory and icon feeds,
+ * and the touch-screen inventory actions.
+ */
+public class PadLinkTest implements FabricClientGameTest {
+	private final List<String> report = new ArrayList<>();
+	private final List<String> failures = new ArrayList<>();
+	private ClientGameTestContext context;
+
+	@Override
+	public void runTest(ClientGameTestContext context) {
+		this.context = context;
+		Path out = Path.of("threedspad-test");
+		try (FakePad pad = new FakePad()) {
+			Files.createDirectories(out);
+			menuChecks(pad, out);
+			try (TestSingleplayerContext world = context.worldBuilder().setUseConsistentSettings(false).create()) {
+			world.getConnection().waitForChunksRender();
+			world.getServer().runCommand("gamemode survival @p");
+			world.getServer().runCommand("give @p minecraft:stone 5");
+			world.getServer().runCommand("give @p minecraft:diamond_pickaxe");
+			world.getServer().runCommand("give @p minecraft:grass_block 64");
+			world.getServer().runCommand("give @p minecraft:oak_log 12");
+			world.getServer().runCommand("give @p minecraft:apple 3");
+			world.getServer().runCommand("give @p minecraft:oak_stairs 7");
+			world.getServer().runCommand("give @p minecraft:chest 2");
+
+			// --- link + Controlify controller ---
+			check("state packets arrive", await(() -> pad.state != null, 100));
+			boolean registered = await(() -> controller() != null, 100);
+			check("3DS registered as a Controlify controller", registered);
+			if (registered) {
+				report.add("controller name: " + context.computeOnClient(c -> controller().name()));
+				report.add("is current controller: " + context.computeOnClient(c ->
+						Controlify.instance().getCurrentController().map(e -> e == controller()).orElse(false)));
+				report.add("glyph map loaded for type: " + context.computeOnClient(c ->
+						Controlify.instance().inputFontMapper().getMappings(ControlifyBridge.TYPE).namespace()));
+				for (String bind : new String[] {"attack", "use", "jump", "sneak", "sprint", "next_slot", "gui_press"}) {
+					report.add("bind " + bind + " -> " + context.computeOnClient(c -> {
+						var binding = controller().input().orElseThrow()
+								.getBinding(Identifier.fromNamespaceAndPath("controlify", bind));
+						return binding == null ? "missing" : binding.boundInput().getRelevantInputs().toString();
+					}));
+				}
+				check("glyphs use the 3DS mapping", context.computeOnClient(c -> Controlify.instance()
+						.inputFontMapper().getMappings(ControlifyBridge.TYPE).namespace().equals(ControlifyBridge.TYPE)));
+			}
+
+			// --- assets on request ---
+			pad.request(1, 0);
+			pad.request(1, 1);
+			pad.request(2, 0);
+			check("font parts delivered", await(() -> pad.fontParts[0] != null && pad.fontParts[1] != null, 60));
+			check("palette delivered", await(() -> pad.palette != null && pad.palette.length == 768, 60));
+			if (pad.fontParts[0] != null) {
+				int set = 0;
+				for (byte[] part : pad.fontParts) for (int i = 1; i < part.length; i++) set += Integer.bitCount(part[i] & 0xFF);
+				report.add("font pixels set: " + set);
+				check("font bitmap is not blank", set > 500);
+			}
+
+			// --- map ---
+			check("map chunks stream in", await(() -> pad.chunks.size() >= 100, 400));
+			byte[] centre = pad.chunks.get(FakePad.key(ByteBuffer.wrap(pad.state).order(ByteOrder.LITTLE_ENDIAN).getInt(3) >> 8, ByteBuffer.wrap(pad.state).order(ByteOrder.LITTLE_ENDIAN).getInt(7) >> 8));
+			if (centre != null) report.add("height byte under the player: " + (centre[256 + 8 * 16 + 8] & 0xFF) + " (player Y " + ByteBuffer.wrap(pad.state).order(ByteOrder.LITTLE_ENDIAN).getShort(11) + ")");
+			report.add("chunks received: " + pad.chunks.size() + " in " + pad.chunkPackets + " packets");
+			ByteBuffer state = ByteBuffer.wrap(pad.state).order(ByteOrder.LITTLE_ENDIAN);
+			check("state says in-world with usable inventory", (state.get(0) & 3) == 3);
+			if (pad.palette != null) writeMap(pad, state.getInt(3) >> 8, state.getInt(7) >> 8, out.resolve("map.png"));
+
+			// --- inventory + icons ---
+			int stone = BuiltInRegistries.ITEM.getId(Items.STONE);
+			check("inventory mirrors the hotbar", await(() -> pad.inventory != null && item(pad, 0) == stone, 100));
+			report.add("slot0 item/count: " + item(pad, 0) + "/" + (pad.inventory[2] & 0xFF)
+					+ ", slot1 damage byte: " + (pad.inventory[5 + 3] & 0xFF));
+			List<Integer> ids = new ArrayList<>();
+			for (int slot = 0; slot < 41; slot++) if (item(pad, slot) != 0) ids.add(item(pad, slot));
+			for (int id : ids) pad.request(6, id);
+			check("icons delivered for every item", await(() -> pad.icons.keySet().containsAll(ids), 100));
+			writeIcons(pad, ids, out.resolve("icons.png"));
+
+			// --- touch-screen actions ---
+			pad.action(2, 3, 0);
+			check("select hotbar slot", await(() -> (pad.state[16] & 0xFF) == 3, 60));
+			pad.action(1, 0, 9);
+			check("swap moves the stack", await(() -> item(pad, 9) == stone && item(pad, 0) == 0, 60));
+			pad.action(1, 9, 0);
+			check("swap back", await(() -> item(pad, 0) == stone && item(pad, 9) == 0, 60));
+			int apples = BuiltInRegistries.ITEM.getId(Items.APPLE);
+			check("apples in slot 4", item(pad, 4) == apples);
+			pad.action(3, 4, 0);
+			check("drop empties the slot", await(() -> item(pad, 4) == 0, 60));
+
+			// --- controller input reaches the game (needs the game window focused, so reported, not required) ---
+			context.waitTicks(10);
+			int x0 = ByteBuffer.wrap(pad.state).order(ByteOrder.LITTLE_ENDIAN).getInt(3);
+			int z0 = ByteBuffer.wrap(pad.state).order(ByteOrder.LITTLE_ENDIAN).getInt(7);
+			pad.setInput(0, 0, 150, 0, 0, 0);
+			context.waitTicks(40);
+			pad.setInput(0, 0, 0, 0, 0, 0);
+			int x1 = ByteBuffer.wrap(pad.state).order(ByteOrder.LITTLE_ENDIAN).getInt(3);
+			int z1 = ByteBuffer.wrap(pad.state).order(ByteOrder.LITTLE_ENDIAN).getInt(7);
+			double moved = Math.hypot(x1 - x0, z1 - z0) / 16.0;
+			report.add(String.format("circle pad forward for 2 s moved the player %.2f blocks", moved));
+			report.add("raw left-stick-up seen by Controlify: " + context.computeOnClient(c -> controller().input()
+					.orElseThrow().rawStateNow().getAxisState(Identifier.fromNamespaceAndPath("controlify", "axis/left_stick_up"))));
+
+			pad.setInput(1 /* A */, 0, 0, 0, 0, 0);
+			context.waitTicks(4);
+			report.add("A held -> east button down in Controlify: " + context.computeOnClient(c -> controller().input()
+					.orElseThrow().rawStateNow().isButtonDown(Identifier.fromNamespaceAndPath("controlify", "button/east"))));
+			pad.setInput(0, 0, 0, 0, 0, 0);
+			context.waitTicks(10);
+			context.takeScreenshot("threedspad-ingame");
+
+			// --- battery saver: screens off on the 3DS, so the PC must go quiet ---
+			pad.setInput(0, 0, 0, 0, 0, 4);
+			context.waitTicks(10);
+			int quietStates = pad.statePackets, quietChunks = pad.chunkPackets;
+			context.waitTicks(30);
+			check("battery saver stops the data stream", pad.statePackets == quietStates && pad.chunkPackets == quietChunks);
+			check("controller stays connected in battery saver", controller() != null);
+			pad.chunks.clear();
+			pad.setInput(0, 0, 0, 0, 0, 0);
+			check("leaving battery saver resends the map", await(() -> pad.chunks.size() >= 50 && pad.statePackets > quietStates, 300));
+
+			}
+			worldListChecks(pad);
+
+			// --- disconnect ---
+			pad.close();
+			check("controller removed when the 3DS goes away", await(() -> controller() == null, 120));
+		} catch (IOException e) {
+			failures.add("test setup failed: " + e);
+		} finally {
+			report.add(failures.isEmpty() ? "RESULT: ALL CHECKS PASSED" : "RESULT: " + failures.size() + " FAILED " + failures);
+			try {
+				Files.createDirectories(out);
+				Files.write(out.resolve("report.txt"), report);
+			} catch (IOException ignored) {
+				// the assertion below still reports the outcome
+			}
+		}
+		if (!failures.isEmpty()) throw new AssertionError("3DSPad checks failed: " + failures);
+	}
+
+	/** Menu mirroring from the title screen: buttons, a slider, and typing a server address. */
+	private void menuChecks(FakePad pad, Path out) throws IOException {
+		check("mod found the 3DS (hello received)", await(() -> pad.helloCount > 0, 400));
+		report.add("hello length " + pad.helloLength + ", assets id " + Integer.toHexString(pad.assetsId));
+		check("hello carries an assets id", pad.helloLength == 9 && pad.assetsId != 0);
+
+		for (int part = 0; part < 48; part++) {
+			pad.request(8, part);
+			if (part % 6 == 5) context.waitTicks(2);
+		}
+		check("skin atlas delivered", await(() -> java.util.Arrays.stream(pad.skinParts).allMatch(java.util.Objects::nonNull), 100));
+		writeSkin(pad, out.resolve("skin.png"));
+
+		check("title screen is mirrored", await(() -> find(pad, 1, "Singleplayer") >= 0 && find(pad, 1, "Multiplayer") >= 0, 400));
+		describe(pad);
+		check("title is Minecraft", pad.menu != null && pad.menu.title.equals("Minecraft"));
+		context.waitTicks(20);
+		report.add("title layout " + pad.menu.layout + " rev " + pad.menu.rev);
+
+		pad.menuTap(find(pad, 1, "Options"), 128);
+		check("tapping Options... opens the options screen", await(() -> pad.menu.title.equals("Options"), 100));
+		describe(pad);
+		int fov = find(pad, 2, "FOV");
+		check("options has the FOV slider", fov >= 0);
+		if (fov >= 0) {
+			pad.menuTap(fov, 255);
+			check("dragging the slider to the end sets FOV 110", await(() -> context.computeOnClient(mc -> mc.options.fov().get()) == 110, 60));
+			check("slider value is mirrored back", await(() -> pad.menu.items[find(pad, 2, "FOV")].value == 255, 60));
+			pad.menuTap(find(pad, 2, "FOV"), 77);
+			context.waitTicks(10);
+			report.add("FOV after tapping 30% across: " + context.computeOnClient(mc -> mc.options.fov().get()));
+		}
+		context.takeScreenshot("threedspad-options");
+
+		context.runOnClient(mc -> mc.gui.setScreen(new DirectJoinServerScreen(new TitleScreen(), ok -> { },
+				new ServerData("3DS test", "", ServerData.Type.OTHER))));
+		check("direct connect has a text box", await(() -> find(pad, 3, "") >= 0, 100));
+		describe(pad);
+		int join = find(pad, 1, "Join");
+		report.add("Join button active before typing: " + (join >= 0 && (pad.menu.items[join].flags & 1) != 0));
+		pad.menuText(find(pad, 3, ""), "play.example.org:25565");
+		check("typed server address lands in the text box", await(() -> {
+			int box = find(pad, 3, "");
+			return box >= 0 && pad.menu.items[box].label.equals("play.example.org:25565");
+		}, 60));
+		check("Join Server becomes tappable", await(() -> {
+			int button = find(pad, 1, "Join");
+			return button >= 0 && (pad.menu.items[button].flags & 1) != 0;
+		}, 60));
+
+		context.runOnClient(mc -> mc.gui.setScreen(new JoinMultiplayerScreen(new TitleScreen())));
+		check("multiplayer screen is mirrored", await(() -> find(pad, 1, "Direct") >= 0, 100));
+		describe(pad);
+		context.runOnClient(mc -> mc.gui.setScreen(new TitleScreen()));
+		check("back on the title screen", await(() -> find(pad, 1, "Singleplayer") >= 0, 100));
+	}
+
+	/** Pick the test world from the Select World list by touch, then leave through the mirrored pause menu. */
+	private void worldListChecks(FakePad pad) {
+		context.runOnClient(mc -> mc.gui.setScreen(new SelectWorldScreen(new TitleScreen())));
+		boolean rows = await(() -> find(pad, 5, "\n") >= 0, 400);
+		check("world list rows are mirrored", rows);
+		describe(pad);
+		if (!rows) return;
+
+		int row = find(pad, 5, "\n");
+		pad.menuTap(row, 128);
+		check("tapping a world selects it", await(() -> find(pad, 5, "\n") >= 0 && (pad.menu.items[find(pad, 5, "\n")].flags & 4) != 0, 100));
+		int play = find(pad, 1, "Play Selected");
+		report.add("Play Selected World active after selecting: " + (play >= 0 && (pad.menu.items[play].flags & 1) != 0));
+		pad.menuTap(find(pad, 5, "\n"), 128);
+		boolean joined = await(() -> context.computeOnClient(mc -> mc.level != null && mc.player != null), 2400);
+		check("tapping the selected world joins it", joined);
+		if (!joined) {
+			describe(pad);
+			return;
+		}
+		context.waitTicks(40);
+		check("no menu while playing", await(() -> pad.menu != null && !pad.menu.open, 100));
+
+		context.runOnClient(mc -> mc.gui.setScreen(new PauseScreen(true)));
+		check("pause menu is mirrored", await(() -> find(pad, 1, "Quit") >= 0, 100));
+		describe(pad);
+		pad.menuTap(find(pad, 1, "Quit"), 128);
+		check("Save and Quit returns to the title screen", await(() -> context.computeOnClient(mc -> mc.level == null)
+				&& find(pad, 1, "Singleplayer") >= 0, 2400));
+	}
+
+	/** Index of the first mirrored item of that kind whose label contains the text, or -1. */
+	private static int find(FakePad pad, int kind, String text) {
+		FakePad.Menu menu = pad.menu;
+		if (menu == null || !menu.open) return -1;
+		for (int i = 0; i < menu.items.length; i++) {
+			if (menu.items[i].kind == kind && menu.items[i].label.contains(text)) return i;
+		}
+		return -1;
+	}
+
+	private void describe(FakePad pad) {
+		FakePad.Menu menu = pad.menu;
+		if (menu == null) {
+			report.add("menu: none received");
+			return;
+		}
+		report.add("menu \"" + menu.title + "\" open=" + menu.open + " gui " + menu.guiWidth + "x" + menu.guiHeight
+				+ " canvas height " + menu.canvasHeight + ", " + menu.items.length + " items");
+		for (FakePad.MenuItem item : menu.items) {
+			report.add(String.format("   kind %d flags %2d  pc %4d,%4d %3dx%-3d  3ds %3d,%4d %3dx%-2d  v%3d  %s", item.kind, item.flags,
+					item.x, item.y, item.w, item.h, item.bx, item.by, item.bw, item.bh, item.value, item.label.replace("\n", " | ")));
+		}
+	}
+
+	private static void writeSkin(FakePad pad, Path file) throws IOException {
+		int scale = 4;
+		BufferedImage image = new BufferedImage(128 * scale, 96 * scale, BufferedImage.TYPE_INT_RGB);
+		for (int y = 0; y < 96; y++) {
+			byte[] part = pad.skinParts[y / 2];
+			for (int x = 0; x < 128; x++) {
+				int rgb = ((x / 4 + y / 4) & 1) == 0 ? 0x303030 : 0x404040; // checkerboard = transparent
+				if (part != null) {
+					int at = 1 + ((y & 1) * 128 + x) * 4;
+					if ((part[at + 3] & 0xFF) >= 128) rgb = ((part[at] & 0xFF) << 16) | ((part[at + 1] & 0xFF) << 8) | (part[at + 2] & 0xFF);
+				}
+				for (int dy = 0; dy < scale; dy++) for (int dx = 0; dx < scale; dx++) image.setRGB(x * scale + dx, y * scale + dy, rgb);
+			}
+		}
+		ImageIO.write(image, "png", file.toFile());
+	}
+
+	private ControllerEntity controller() {
+		return Controlify.instance().getControllerManager()
+				.flatMap(m -> m.getConnectedControllers().stream().filter(e -> e.uid().equals("threedspad-n3ds")).findFirst())
+				.orElse(null);
+	}
+
+	private boolean await(BooleanSupplier condition, int ticks) {
+		for (int i = 0; i < ticks; i++) {
+			if (condition.getAsBoolean()) return true;
+			context.waitTick();
+		}
+		return condition.getAsBoolean();
+	}
+
+	private void check(String what, boolean ok) {
+		report.add((ok ? "PASS  " : "FAIL  ") + what);
+		if (!ok) failures.add(what);
+	}
+
+	private static int item(FakePad pad, int slot) {
+		byte[] inv = pad.inventory;
+		return inv == null ? -1 : (inv[slot * 5] & 0xFF) | ((inv[slot * 5 + 1] & 0xFF) << 8);
+	}
+
+	/** Draws what the 3DS would: 15x15 chunks around the player at 2 px per block. */
+	private static void writeMap(FakePad pad, int playerChunkX, int playerChunkZ, Path file) throws IOException {
+		BufferedImage image = new BufferedImage(480, 480, BufferedImage.TYPE_INT_RGB);
+		for (int cz = -7; cz <= 7; cz++) {
+			for (int cx = -7; cx <= 7; cx++) {
+				byte[] colours = pad.chunks.get(FakePad.key(playerChunkX + cx, playerChunkZ + cz));
+				for (int i = 0; i < 256; i++) {
+					int c = colours == null ? 0 : colours[i] & 0xFF;
+					int rgb = colours == null ? 0x400000 : ((pad.palette[c * 3] & 0xFF) << 16)
+							| ((pad.palette[c * 3 + 1] & 0xFF) << 8) | (pad.palette[c * 3 + 2] & 0xFF);
+					int px = ((cx + 7) * 16 + (i & 15)) * 2, py = ((cz + 7) * 16 + (i >> 4)) * 2;
+					image.setRGB(px, py, rgb);
+					image.setRGB(px + 1, py, rgb);
+					image.setRGB(px, py + 1, rgb);
+					image.setRGB(px + 1, py + 1, rgb);
+				}
+			}
+		}
+		ImageIO.write(image, "png", file.toFile());
+	}
+
+	private static void writeIcons(FakePad pad, List<Integer> ids, Path file) throws IOException {
+		if (ids.isEmpty()) return;
+		int scale = 6;
+		BufferedImage image = new BufferedImage(ids.size() * 16 * scale, 16 * scale, BufferedImage.TYPE_INT_RGB);
+		for (int n = 0; n < ids.size(); n++) {
+			byte[] p = pad.icons.get(ids.get(n));
+			for (int i = 0; i < 256; i++) {
+				int rgb = 0x8B8B8B; // slot grey behind transparent pixels
+				if (p != null && (p[2 + i * 4 + 3] & 0xFF) >= 128) {
+					rgb = ((p[2 + i * 4] & 0xFF) << 16) | ((p[2 + i * 4 + 1] & 0xFF) << 8) | (p[2 + i * 4 + 2] & 0xFF);
+				}
+				for (int dy = 0; dy < scale; dy++) {
+					for (int dx = 0; dx < scale; dx++) {
+						image.setRGB((n * 16 + (i & 15)) * scale + dx, (i >> 4) * scale + dy, rgb);
+					}
+				}
+			}
+		}
+		ImageIO.write(image, "png", file.toFile());
+	}
+}

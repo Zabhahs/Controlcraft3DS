@@ -1,0 +1,15 @@
+{
+  "providers": [
+    {
+      "type": "bitmap",
+      "file": "threedspad:font/controller/n3ds.png",
+      "ascent": 11,
+      "height": 16,
+      "chars": ["\uE000\uE001"]
+    },
+    {
+      "type": "reference",
+      "id": "controlify:controller/switch"
+    }
+  ]
+}
