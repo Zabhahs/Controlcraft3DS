@@ -88,7 +88,8 @@ public final class Link {
 		PadInput latest = input;
 		if (peer == null) return PadInput.NEUTRAL;
 		if (now() - lastPacketMs > STALE_INPUT_MS) {
-			return new PadInput(0, 0, 0, 0, 0, latest.soft(), latest.battery());
+			// Only the states survive (battery saver, keyboard open); held touch buttons are released too.
+			return new PadInput(0, 0, 0, 0, 0, latest.soft() & (PadInput.SOFT_BATTERY_SAVER | PadInput.SOFT_KEYBOARD), latest.battery());
 		}
 		return latest;
 	}

@@ -41,6 +41,7 @@ enum { UI_BTN_PICK = 0, UI_BTN_SWAP = 1, UI_BTN_DROP = 2, UI_BTN_CHAT = 3, UI_BT
 #define UI_SOFT_SWAP 0x02   // protocol soft-button bit1 ("Swap hands", right stick click)
 #define UI_SOFT_SAVER 0x04  // protocol soft-button bit2: battery saver on, PC must stop sending UI data
 #define UI_SOFT_KEYBOARD 0x08 // protocol soft-button bit3: system keyboard open (set by main.c)
+#define UI_SOFT_DROP 0x10   // protocol soft-button bit4: the Drop button is held (the PC repeats the drop)
 
 // ---- limits ----------------------------------------------------------------
 #define UI_SLOTS        41
@@ -57,7 +58,9 @@ enum { UI_MODE_ERROR = 0, UI_MODE_WAITING, UI_MODE_LEGACY, UI_MODE_CONNECTED, UI
 #define UI_FLAG_IN_WORLD 0x01
 #define UI_FLAG_INV_OK   0x02
 
-// Action types (3DSA)
+// Action types (3DSA). UI_ACT_DROP: a = slot, b = 1 one item (a press on the
+// Drop button; exactly one action per press, the PC repeats while soft bit4
+// stays set), b = 0 the whole stack (a stack dragged onto the button).
 enum { UI_ACT_NONE = 0, UI_ACT_SWAP = 1, UI_ACT_SELECT = 2, UI_ACT_DROP = 3, UI_ACT_MENU_TAP = 4, UI_ACT_MENU_TEXT = 5, UI_ACT_CHAT = 6 };
 
 // Request kinds (3DSR)
@@ -212,7 +215,9 @@ typedef struct {
 	int16_t  pressX, pressY, dragX, dragY;
 
 	// Perspective / Swap hands: a tap is held for UI_SOFT_HOLD_MS and two packets
+	// (Drop: two packets only, so a quick tap is exactly one item)
 	uint8_t  softLatch, softLatchSends;
+	uint8_t  dropArmed;             // this press of Drop sent its action: bit4 while it stays on the button
 	uint8_t  chatWanted;            // the Chat button was tapped
 	uint32_t softLatchAt;
 

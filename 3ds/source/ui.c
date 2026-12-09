@@ -392,6 +392,7 @@ static void clear_connection_state(UiState *s)
 	s->pressSlot = -1;
 	s->dragging = 0;
 	s->softLatch = 0;
+	s->dropArmed = 0;
 	s->chatWanted = 0;
 	memset(s->out, 0, sizeof(s->out));
 	s->menuOpen = 0;
@@ -1233,6 +1234,9 @@ uint8_t ui_soft_bits(const UiState *s)
 void ui_soft_sent(UiState *s)
 {
 	if (s->softLatch && s->softLatchSends < 255) s->softLatchSends++;
+	// Drop: two packets are enough, no minimum time (a quick tap = one item;
+	// the PC only starts repeating after 0.4 s of the bit)
+	if (s->softLatchSends >= 2) s->softLatch &= (uint8_t)~UI_SOFT_DROP;
 }
 
 int ui_soft_pending(const UiState *s)
@@ -1459,6 +1463,7 @@ void ui_set_saver(UiState *s, int on)
 	s->touchOwner = -1;
 	s->soft = on ? UI_SOFT_SAVER : 0;
 	s->softLatch = 0;
+	s->dropArmed = 0;
 	s->pressSlot = -1;
 	s->dragging = 0;
 	memset(s->out, 0, sizeof(s->out));
@@ -1564,6 +1569,16 @@ static void menu_touch(UiState *s, int down, int edge, int x, int y, UiAction *a
 	act->layout = s->menu.layout;
 }
 
+// The slot the Drop button acts on: the selected one, else the hotbar slot in
+// the player's hand; -1 if there is nothing to drop.
+static int drop_slot(const UiState *s)
+{
+	if (!inv_usable(s)) return -1;
+	int slot = s->selSlot >= 0 ? s->selSlot : s->hotbarSel <= 8 ? s->hotbarSel : -1;
+	if (slot < 0 || slot >= UI_SLOTS || s->inv[slot].id == 0) return -1;
+	return slot;
+}
+
 // A tap on an inventory slot (stylus lifted where it went down).
 static void slot_tap(UiState *s, int slot, UiAction *act)
 {
@@ -1625,6 +1640,8 @@ void ui_touch(UiState *s, int down, int x, int y, UiAction *act)
 		if (!down) s->touchDead = 0;
 		s->touchOwner = -1;
 		s->mtActive = 0;
+		s->dropArmed = 0;
+		s->softLatch &= (uint8_t)~UI_SOFT_DROP;
 		drag_cancel(s);
 		uint8_t soft = s->saver ? UI_SOFT_SAVER : 0;
 		if (soft != s->soft) { s->soft = soft; s->dirtyBot = 1; }
@@ -1633,6 +1650,8 @@ void ui_touch(UiState *s, int down, int x, int y, UiAction *act)
 
 	if (s->menuOpen) {
 		s->touchOwner = -1;
+		s->dropArmed = 0;
+		s->softLatch &= (uint8_t)~UI_SOFT_DROP;
 		drag_cancel(s);
 		if (s->soft) { s->soft = 0; s->dirtyBot = 1; }
 		menu_touch(s, down, edge, x, y, act);
@@ -1652,10 +1671,14 @@ void ui_touch(UiState *s, int down, int x, int y, UiAction *act)
 		if (b >= 0) {
 			s->touchOwner = (int8_t)b;
 			if (b == UI_BTN_DROP) {
-				if (s->selSlot >= 0 && inv_usable(s)) {
+				// one item now; the PC keeps dropping while the button stays held
+				// (soft bit4 below). The slot stays selected for the next tap.
+				int slot = drop_slot(s);
+				if (slot >= 0) {
 					act->type = UI_ACT_DROP;
-					act->a = (uint8_t)s->selSlot;
-					s->selSlot = -1;
+					act->a = (uint8_t)slot;
+					act->b = 1;
+					s->dropArmed = 1;
 				}
 			} else if (b == UI_BTN_CHAT) {
 				s->chatWanted = 1;              // main.c opens the system keyboard
@@ -1705,8 +1728,9 @@ void ui_touch(UiState *s, int down, int x, int y, UiAction *act)
 					act->b = (uint8_t)target;
 					s->selSlot = -1;
 				} else if (ui_button_at(s->dragX, s->dragY) == UI_BTN_DROP) {
-					act->type = UI_ACT_DROP;
+					act->type = UI_ACT_DROP;        // the whole stack
 					act->a = (uint8_t)src;
+					act->b = 0;
 					s->selSlot = -1;
 				} else {
 					s->selSlot = (int8_t)src;
@@ -1721,10 +1745,15 @@ void ui_touch(UiState *s, int down, int x, int y, UiAction *act)
 	if (down && !s->saver) {
 		if (s->touchOwner == UI_BTN_PICK && in_button(UI_BTN_PICK, x, y, 6)) soft |= UI_SOFT_PICK;
 		if (s->touchOwner == UI_BTN_SWAP && in_button(UI_BTN_SWAP, x, y, 6)) soft |= UI_SOFT_SWAP;
+		// Drop: only for the press that sent its action, and over once it slides off
+		if (s->dropArmed && s->touchOwner == UI_BTN_DROP && in_button(UI_BTN_DROP, x, y, 6)) soft |= UI_SOFT_DROP;
+		else s->dropArmed = 0;
+	} else {
+		s->dropArmed = 0;
 	}
 	if (soft != s->soft) {
 		// a new press of Perspective / Swap hands: keep reporting it for a while
-		uint8_t rising = (uint8_t)(soft & ~s->soft & (UI_SOFT_PICK | UI_SOFT_SWAP));
+		uint8_t rising = (uint8_t)(soft & ~s->soft & (UI_SOFT_PICK | UI_SOFT_SWAP | UI_SOFT_DROP));
 		if (rising) {
 			s->softLatch |= rising;
 			s->softLatchAt = s->nowMs;
@@ -2882,7 +2911,8 @@ void ui_draw_bottom(const UiState *s, uint8_t *rgb)
 		if (i == UI_BTN_DROP) {
 			// while an item is carried the button is a drop target
 			if (drag_active(s)) state = ui_button_at(s->dragX, s->dragY) == UI_BTN_DROP ? 1 : 0;
-			else if (!(s->selSlot >= 0 && inv_usable(s))) state = 2;
+			else if (soft & UI_SOFT_DROP) state = 1;
+			else if (drop_slot(s) < 0) state = 2;
 		}
 		draw_button(sf, s, x, y, w, h, labels[i], state);
 	}

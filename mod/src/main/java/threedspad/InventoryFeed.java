@@ -21,6 +21,8 @@ final class InventoryFeed {
 	private byte[] lastSent = new byte[0];
 	private long sentTick;
 	private boolean repeated;
+	private int touchSlot = -1, touchTicks, buttonTicks;
+	private double touchOwed, buttonOwed;
 
 	InventoryFeed(Link link) {
 		this.link = link;
@@ -87,10 +89,55 @@ final class InventoryFeed {
 			}
 			case ACTION_DROP -> {
 				int a = menuSlot(action.a());
-				if (a >= 0) mc.gameMode.handleContainerInput(container, a, 1, ContainerInput.THROW, player);
+				if (a < 0) return;
+				boolean single = action.b() == 1; // the Drop button: one item now, more while it stays held
+				mc.gameMode.handleContainerInput(container, a, single ? 0 : 1, ContainerInput.THROW, player);
+				if (single) {
+					touchSlot = a;
+					touchTicks = 0;
+					touchOwed = 0;
+				}
 			}
 			default -> { }
 		}
+	}
+
+	/**
+	 * Holding a drop control keeps dropping single items, faster the longer it is held (the rate grows with the
+	 * logarithm of the hold time). touchHeld is the 3DS Drop button, buttonHeld the controller's drop binding;
+	 * the first item of each press is dropped elsewhere (by the tap action, or by Controlify).
+	 */
+	void dropTick(Minecraft mc, LocalPlayer player, boolean touchHeld, boolean buttonHeld) {
+		boolean able = mc.gameMode != null && usable(player);
+		if (touchSlot >= 0) {
+			touchTicks++;
+			// The tap and the "held" bit travel in separate packets: give the bit a moment to arrive.
+			if (!able || (!touchHeld && touchTicks > 6)) touchSlot = -1;
+			else if (touchHeld) touchOwed = repeat(mc, player, touchSlot, touchTicks, touchOwed);
+		}
+		if (buttonHeld && able && mc.gui.screen() == null) {
+			buttonTicks++;
+			buttonOwed = repeat(mc, player, 36 + player.getInventory().getSelectedSlot(), buttonTicks, buttonOwed);
+		} else {
+			buttonTicks = 0;
+			buttonOwed = 0;
+		}
+	}
+
+	/** Items per second after holding for the given time: nothing for 0.4 s, then 2.5 + 4 ln(1 + t), at most 20. */
+	static double dropRate(int heldTicks) {
+		double seconds = heldTicks / 20.0;
+		if (seconds < 0.4) return 0;
+		return Math.min(20.0, 2.5 + 4.0 * Math.log1p(seconds));
+	}
+
+	private double repeat(Minecraft mc, LocalPlayer player, int menuSlot, int heldTicks, double owed) {
+		owed += dropRate(heldTicks) / 20.0;
+		while (owed >= 1) {
+			owed -= 1;
+			mc.gameMode.handleContainerInput(player.inventoryMenu.containerId, menuSlot, 0, ContainerInput.THROW, player);
+		}
+		return owed;
 	}
 
 	/** Wire slot number -> slot index inside the player's inventory menu. */

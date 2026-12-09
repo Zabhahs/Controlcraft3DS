@@ -32,7 +32,7 @@ Download the files from the [latest release](../../releases/latest).
 **PC**
 
 1. Install Fabric Loader, Fabric API and Controlify for Minecraft 26.3 if you have not already.
-2. Put `controlcraft3ds-1.1.0.jar` in your `.minecraft/mods` folder.
+2. Put `controlcraft3ds-1.2.0.jar` in your `.minecraft/mods` folder.
 
 **3DS** (either way)
 
@@ -58,15 +58,15 @@ whether Java may use the network: allow it for private networks.
 
 ## Controls
 
-These are the defaults, laid out like Minecraft: New Nintendo 3DS Edition. Change them in Controlify's settings like any controller.
+These are the defaults, based on Minecraft: New Nintendo 3DS Edition. Change them in Controlify's settings like any controller.
 
 | 3DS | Minecraft |
 | --- | --- |
 | Circle pad / C-stick | Move / look |
 | A | Jump (confirm in menus) |
-| B | Drop item (back in menus) |
+| B | Sprint (back in menus) |
 | X | Inventory |
-| Y | Sprint (the 3DS edition's "Crafting" button; Java crafts from the inventory) |
+| Y | Drop one item; hold to keep dropping, faster the longer you hold |
 | R / L | Attack-destroy / use item-place block |
 | ZR / ZL | Next / previous hotbar slot |
 | D-pad up / down | Chat / sneak |
@@ -75,10 +75,10 @@ These are the defaults, laid out like Minecraft: New Nintendo 3DS Edition. Chang
 | Touch "Perspective", "Swap hands" | Change perspective / swap hands (they stand in for stick clicks) |
 | Touch "Chat" | Opens the 3DS keyboard; OK sends the line as chat (start it with / for a command) |
 | Drag an item to another slot | Moves it there (swaps if the slot is taken) |
-| Drag an item to "Drop" | Drops the stack |
+| Touch "Drop" | Drops one of the selected item; hold to keep dropping, faster the longer you hold |
+| Drag an item to "Drop" | Drops the whole stack |
 | Touch a slot, then another | Swap those two slots |
 | Touch the same hotbar slot twice | Hold that slot |
-| Touch a slot, then "Drop" | Drop the stack |
 | Touch "Battery saver" | Screens off, controller only. Touch the screen to come back. |
 | In menus: tap a button | Presses it |
 | In menus: tap a world or server | Selects it; tap it again to join |
@@ -114,7 +114,7 @@ Controlify, which is not redistributed here: download
     cd mod
     gradlew build
 
-The built mod is `mod/build/libs/controlcraft3ds-1.1.0.jar`. `gradlew runClientGameTest` launches the game with a simulated 3DS and checks
+The built mod is `mod/build/libs/controlcraft3ds-1.2.0.jar`. `gradlew runClientGameTest` launches the game with a simulated 3DS and checks
 the whole PC side: link, Controlify controller, glyphs, bindings, map,
 inventory, icons, touch actions, menus, text entry, joining a world and the skin.
 

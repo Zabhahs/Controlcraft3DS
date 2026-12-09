@@ -68,7 +68,7 @@ typedef struct {
 	s16 cpadX, cpadY;
 	s16 cstickX, cstickY;
 	u16 touchX, touchY;
-	u8  soft;    // bit0 perspective, bit1 swap hands, bit2 battery saver
+	u8  soft;    // bit0 perspective, bit1 swap hands, bit2 battery saver, bit3 keyboard, bit4 Drop held
 	u8  battery; // bits 0-2 level 0-5, bit 7 charging, 0xFF unknown
 } InputState;
 
@@ -742,8 +742,8 @@ int main(void)
 			bool changed = differs(&in, &sent);
 			if (changed || active) lastActivity = now;
 			u64 beat = now - lastActivity < ACTIVE_HOLD_MS ? HEARTBEAT_MS : HEARTBEAT_IDLE_MS;
-			// A tap on Perspective / Swap hands: sent at once (the soft byte changed),
-			// repeated every 60 ms for 250 ms, then the cleared state follows.
+			// A tap on Perspective / Swap hands / Drop: sent at once (the soft byte changed),
+			// repeated every 60 ms (250 ms; Drop: just twice), then the cleared state follows.
 			if (mod && ui_soft_pending(&ui)) beat = SOFT_TAP_MS;
 			if (changed || now - lastSend >= beat) {
 				u8 pkt[INPUT_LEN];

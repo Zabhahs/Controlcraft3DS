@@ -258,6 +258,68 @@ static UiAction tap_slot(int slot)
 	return tap(x + 17, y + 17);
 }
 
+// ------------------------------------------------------------------- menus
+typedef struct {
+	int kind, flags;
+	int tx, ty, tw, th;     // top rect (GUI units)
+	int bx, by, bw, bh;     // bottom rect (canvas pixels)
+	int value;
+	const char *label;
+} MI;
+
+// Sends items [first, first+count) of a menu as one MENU packet.
+static int send_menu(int rev, int layout, int flags, int guiW, int guiH, int canvasH, const char *title,
+	const MI *items, int total, int first, int count)
+{
+	pk_begin(7);
+	pk_u16(rev); pk_u16(layout); pk_u8(flags); pk_u8(total); pk_u8(first); pk_u8(count);
+	pk_u16(guiW); pk_u16(guiH); pk_u16(canvasH);
+	pk_u8((int)strlen(title)); pk_bytes(title, (int)strlen(title));
+	for (int i = first; i < first + count; i++) {
+		const MI *m = &items[i];
+		pk_u8(m->kind); pk_u8(m->flags);
+		pk_u16(m->tx & 0xFFFF); pk_u16(m->ty & 0xFFFF); pk_u16(m->tw); pk_u16(m->th);
+		pk_u16(m->bx); pk_u16(m->by); pk_u16(m->bw); pk_u16(m->bh);
+		pk_u8(m->value);
+		pk_u8((int)strlen(m->label)); pk_bytes(m->label, (int)strlen(m->label));
+	}
+	return pk_send();
+}
+
+static const MI titleMenu[] = {
+	{1, 3, 140, 115, 200, 20, 10, 20, 300, 36, 0, "Singleplayer"},          // focused
+	{1, 1, 140, 139, 200, 20, 10, 62, 300, 36, 0, "Multiplayer"},
+	{1, 1, 140, 163, 200, 20, 10, 104, 300, 36, 0, "Minecraft Realms"},
+	{1, 1, 140, 199, 98, 20, 10, 150, 146, 36, 0, "Options..."},
+	{1, 1, 242, 199, 98, 20, 164, 150, 146, 36, 0, "Quit Game"},
+	{1, 1, 116, 199, 20, 20, 10, 196, 36, 36, 0, ""},                       // language icon button
+	{1, 1, 344, 199, 20, 20, 274, 196, 36, 36, 0, ""},                      // accessibility icon button
+	{4, 0, 2, 260, 100, 9, 56, 210, 208, 10, 0, "Minecraft 26.3"},
+};
+static const MI worldMenu[] = {
+	{3, 1, 140, 22, 200, 20, 10, 8, 296, 28, 0, "New W"},
+	{5, 1, 105, 48, 270, 32, 10, 44, 296, 40, 0, "New World\nSurvival Mode, 26.3"},
+	{5, 5, 105, 84, 270, 32, 10, 88, 296, 40, 0, "Creative Test\nCreative Mode, Cheats, 26.3"},   // selected
+	{5, 1, 105, 120, 270, 32, 10, 132, 296, 40, 0, "Hardcore Run 7\nHardcore Mode!, 26.3"},
+	{5, 1, 105, 156, 270, 32, 10, 176, 296, 40, 0, "Skyblock\nSurvival Mode, 26.2"},
+	{5, 9, 105, 192, 270, 32, 10, 220, 296, 40, 0, "Old Base\nSurvival Mode, 1.21.4"},            // hidden on the PC
+	{5, 9, 105, 228, 270, 32, 10, 264, 296, 40, 0, "A world with a really long name that will not fit here\nAdventure Mode"},
+	{1, 1, 86, 218, 150, 20, 10, 312, 146, 32, 0, "Play Selected World"},
+	{1, 1, 244, 218, 150, 20, 160, 312, 146, 32, 0, "Create New World"},
+	{1, 0, 86, 242, 72, 20, 10, 350, 96, 32, 0, "Edit"},                                           // inactive
+	{1, 0, 162, 242, 72, 20, 110, 350, 96, 32, 0, "Delete"},
+	{1, 1, 322, 242, 72, 20, 210, 350, 96, 32, 0, "Cancel"},
+};
+static const MI optionsMenu[] = {
+	{2, 1, 85, 50, 150, 20, 10, 16, 300, 36, 100, "FOV: 70"},
+	{2, 1, 245, 50, 150, 20, 10, 58, 300, 36, 128, "Music: 50%"},
+	{2, 0, 85, 74, 150, 20, 10, 100, 300, 36, 255, "Realms Notifications: ON"},                    // inactive slider
+	{1, 1, 245, 74, 150, 20, 10, 142, 146, 36, 0, "Skin Customization..."},
+	{1, 3, 85, 98, 150, 20, 164, 142, 146, 36, 0, "Controls..."},                                  // focused
+	{1, 1, 140, 240, 200, 20, 60, 190, 200, 36, 0, "Done"},
+};
+#define COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
+
 // --------------------------------------------------- drag and drop, soft taps
 static void test_drag(void)
 {
@@ -319,7 +381,8 @@ static void test_drag(void)
 	ui_draw_bottom(&ui, bot);
 	write_bmp("60c_drag_over_drop_bottom", bot, UI_BOT_W, UI_BOT_H);
 	ui_touch(&ui, 0, 0, 0, &a);
-	CHECK(a.type == UI_ACT_DROP && a.a == 3 && ui.selSlot == -1);
+	CHECK(a.type == UI_ACT_DROP && a.a == 3 && a.b == 0 && ui.selSlot == -1);   // dragged there: the whole stack
+	CHECK(!(ui_soft_bits(&ui) & UI_SOFT_DROP));
 
 	// ---- dragged off to nowhere: the item is just selected (as a tap would) ----
 	ui_touch(&ui, 1, x0 + 17, y0 + 17, &a);
@@ -411,6 +474,88 @@ static void test_drag(void)
 	ui_draw_bottom(&ui, bot);
 	write_bmp("61_button_row_bottom", bot, UI_BOT_W, UI_BOT_H);
 
+	// ---- Drop button: one action (b = 1) per press, soft bit4 while it is held ----
+	{
+		uint8_t out[UI_ACTION_MAX];
+		t += 10000;
+		ui_tick(&ui, t);
+		ui_button_rect(UI_BTN_DROP, &bx, &by, &bw, &bh);
+		a = tap_slot(9);                                // select a stack in the main inventory
+		CHECK(a.type == UI_ACT_NONE && ui.selSlot == 9);
+		ui_touch(&ui, 1, bx + bw / 2, by + bh / 2, &a); // stylus down: acts at once
+		CHECK(a.type == UI_ACT_DROP && a.a == 9 && a.b == 1 && ui.selSlot == 9);
+		CHECK(ui.soft == UI_SOFT_DROP && ui_soft_bits(&ui) == UI_SOFT_DROP);
+		CHECK(ui_build_action(out, 7, &a, NULL, 0) == 8 && memcmp(out, "3DSA\x07\x03\x09\x01", 8) == 0);
+		ui_draw_bottom(&ui, bot);
+		write_bmp("62_drop_held_bottom", bot, UI_BOT_W, UI_BOT_H);
+		for (int k = 0; k < 30; k++) {                  // held for a long time: nothing more from the 3DS
+			ui_soft_sent(&ui);
+			ui_tick(&ui, t + 100 * (uint32_t)k);
+			ui_touch(&ui, 1, bx + bw / 2 + (k & 1), by + bh / 2, &a);
+			CHECK(a.type == UI_ACT_NONE && ui_soft_bits(&ui) == UI_SOFT_DROP);
+		}
+		ui_touch(&ui, 0, 0, 0, &a);                     // lift: the bit goes at once
+		CHECK(a.type == UI_ACT_NONE && ui_soft_bits(&ui) == 0 && ui.selSlot == 9);
+
+		// a quick tap: the bit is kept for two packets and no longer (no 250 ms stretch)
+		t += 10000;
+		ui_tick(&ui, t);
+		ui_touch(&ui, 1, bx + 5, by + 5, &a);
+		CHECK(a.type == UI_ACT_DROP && a.a == 9 && a.b == 1);
+		ui_touch(&ui, 0, 0, 0, &a);
+		CHECK(a.type == UI_ACT_NONE && ui.soft == 0 && ui_soft_bits(&ui) == UI_SOFT_DROP && ui_soft_pending(&ui));
+		ui_soft_sent(&ui);
+		CHECK(ui_soft_bits(&ui) == UI_SOFT_DROP);
+		ui_soft_sent(&ui);
+		CHECK(ui_soft_bits(&ui) == 0 && !ui_soft_pending(&ui));
+
+		// slide off: the bit clears and does not come back when sliding on again
+		ui_touch(&ui, 1, bx + 5, by + 5, &a);
+		CHECK(a.type == UI_ACT_DROP && ui.soft == UI_SOFT_DROP);
+		ui_touch(&ui, 1, bx + 5, by - 60, &a);
+		CHECK(a.type == UI_ACT_NONE && ui.soft == 0);
+		ui_touch(&ui, 1, bx + 5, by + 5, &a);
+		CHECK(a.type == UI_ACT_NONE && ui.soft == 0);
+		ui_touch(&ui, 0, 0, 0, &a);
+		ui_soft_sent(&ui); ui_soft_sent(&ui);
+		CHECK(ui_soft_bits(&ui) == 0);
+
+		// nothing selected: the hotbar slot in the hand (slot 2 per STATE)
+		a = tap_slot(9);
+		CHECK(ui.selSlot == -1 && ui.hotbarSel == 2 && inv[2].id != 0);
+		ui_touch(&ui, 1, bx + 5, by + 5, &a);
+		CHECK(a.type == UI_ACT_DROP && a.a == 2 && a.b == 1 && ui.soft == UI_SOFT_DROP && ui.selSlot == -1);
+		// a menu opening takes the bit away
+		CHECK(send_menu(60, 70, 1, 480, 270, 240, "Game Menu", titleMenu, 1, 0, 1) == 7);
+		ui_touch(&ui, 1, bx + 5, by + 5, &a);
+		CHECK(ui_menu_active(&ui) && ui_soft_bits(&ui) == 0 && a.type == UI_ACT_NONE);
+		ui_touch(&ui, 0, 0, 0, &a);
+		CHECK(send_menu(61, 70, 0, 480, 270, 0, "", titleMenu, 0, 0, 0) == 7);
+		ui_touch(&ui, 0, 0, 0, &a);
+		// battery saver too
+		ui_touch(&ui, 1, bx + 5, by + 5, &a);
+		CHECK(a.type == UI_ACT_DROP && ui.soft == UI_SOFT_DROP);
+		ui_set_saver(&ui, 1);
+		CHECK(ui_soft_bits(&ui) == UI_SOFT_SAVER);
+		ui_set_saver(&ui, 0);
+		ui_touch(&ui, 1, bx + 5, by + 5, &a);            // same press continues: no bit, no action
+		CHECK(a.type == UI_ACT_NONE && ui_soft_bits(&ui) == 0);
+		ui_touch(&ui, 0, 0, 0, &a);
+
+		// empty hand and nothing selected: the button does nothing (and is drawn disabled)
+		send_state(3, 7, PLAYER_X + 0.5, PLAYER_Z - 0.25, 64, 40, 15, 13, 4, NULL, 0);   // hotbar slot 4 is empty
+		CHECK(ui.hotbarSel == 4 && inv[4].id == 0);
+		ui_touch(&ui, 1, bx + 5, by + 5, &a);
+		CHECK(a.type == UI_ACT_NONE && ui_soft_bits(&ui) == 0);
+		ui_touch(&ui, 0, 0, 0, &a);
+		// inventory unavailable: nothing either
+		send_state(1, 7, PLAYER_X + 0.5, PLAYER_Z - 0.25, 64, 40, 15, 13, 2, NULL, 0);
+		ui_touch(&ui, 1, bx + 5, by + 5, &a);
+		CHECK(a.type == UI_ACT_NONE && ui_soft_bits(&ui) == 0);
+		ui_touch(&ui, 0, 0, 0, &a);
+		send_state(3, 7, PLAYER_X + 0.5, PLAYER_Z - 0.25, 64, 40, 15, 13, 2, NULL, 0);
+	}
+
 	// ---- Chat button: asks main.c for the keyboard once; the typed line goes out as action 6 ----
 	CHECK(!ui_take_chat_request(&ui));
 	ui_button_rect(UI_BTN_CHAT, &bx, &by, &bw, &bh);
@@ -440,68 +585,6 @@ static void test_drag(void)
 	ui_set_saver(&ui, 0);
 	ui_tick(&ui, 0);
 }
-
-// ------------------------------------------------------------------- menus
-typedef struct {
-	int kind, flags;
-	int tx, ty, tw, th;     // top rect (GUI units)
-	int bx, by, bw, bh;     // bottom rect (canvas pixels)
-	int value;
-	const char *label;
-} MI;
-
-// Sends items [first, first+count) of a menu as one MENU packet.
-static int send_menu(int rev, int layout, int flags, int guiW, int guiH, int canvasH, const char *title,
-	const MI *items, int total, int first, int count)
-{
-	pk_begin(7);
-	pk_u16(rev); pk_u16(layout); pk_u8(flags); pk_u8(total); pk_u8(first); pk_u8(count);
-	pk_u16(guiW); pk_u16(guiH); pk_u16(canvasH);
-	pk_u8((int)strlen(title)); pk_bytes(title, (int)strlen(title));
-	for (int i = first; i < first + count; i++) {
-		const MI *m = &items[i];
-		pk_u8(m->kind); pk_u8(m->flags);
-		pk_u16(m->tx & 0xFFFF); pk_u16(m->ty & 0xFFFF); pk_u16(m->tw); pk_u16(m->th);
-		pk_u16(m->bx); pk_u16(m->by); pk_u16(m->bw); pk_u16(m->bh);
-		pk_u8(m->value);
-		pk_u8((int)strlen(m->label)); pk_bytes(m->label, (int)strlen(m->label));
-	}
-	return pk_send();
-}
-
-static const MI titleMenu[] = {
-	{1, 3, 140, 115, 200, 20, 10, 20, 300, 36, 0, "Singleplayer"},          // focused
-	{1, 1, 140, 139, 200, 20, 10, 62, 300, 36, 0, "Multiplayer"},
-	{1, 1, 140, 163, 200, 20, 10, 104, 300, 36, 0, "Minecraft Realms"},
-	{1, 1, 140, 199, 98, 20, 10, 150, 146, 36, 0, "Options..."},
-	{1, 1, 242, 199, 98, 20, 164, 150, 146, 36, 0, "Quit Game"},
-	{1, 1, 116, 199, 20, 20, 10, 196, 36, 36, 0, ""},                       // language icon button
-	{1, 1, 344, 199, 20, 20, 274, 196, 36, 36, 0, ""},                      // accessibility icon button
-	{4, 0, 2, 260, 100, 9, 56, 210, 208, 10, 0, "Minecraft 26.3"},
-};
-static const MI worldMenu[] = {
-	{3, 1, 140, 22, 200, 20, 10, 8, 296, 28, 0, "New W"},
-	{5, 1, 105, 48, 270, 32, 10, 44, 296, 40, 0, "New World\nSurvival Mode, 26.3"},
-	{5, 5, 105, 84, 270, 32, 10, 88, 296, 40, 0, "Creative Test\nCreative Mode, Cheats, 26.3"},   // selected
-	{5, 1, 105, 120, 270, 32, 10, 132, 296, 40, 0, "Hardcore Run 7\nHardcore Mode!, 26.3"},
-	{5, 1, 105, 156, 270, 32, 10, 176, 296, 40, 0, "Skyblock\nSurvival Mode, 26.2"},
-	{5, 9, 105, 192, 270, 32, 10, 220, 296, 40, 0, "Old Base\nSurvival Mode, 1.21.4"},            // hidden on the PC
-	{5, 9, 105, 228, 270, 32, 10, 264, 296, 40, 0, "A world with a really long name that will not fit here\nAdventure Mode"},
-	{1, 1, 86, 218, 150, 20, 10, 312, 146, 32, 0, "Play Selected World"},
-	{1, 1, 244, 218, 150, 20, 160, 312, 146, 32, 0, "Create New World"},
-	{1, 0, 86, 242, 72, 20, 10, 350, 96, 32, 0, "Edit"},                                           // inactive
-	{1, 0, 162, 242, 72, 20, 110, 350, 96, 32, 0, "Delete"},
-	{1, 1, 322, 242, 72, 20, 210, 350, 96, 32, 0, "Cancel"},
-};
-static const MI optionsMenu[] = {
-	{2, 1, 85, 50, 150, 20, 10, 16, 300, 36, 100, "FOV: 70"},
-	{2, 1, 245, 50, 150, 20, 10, 58, 300, 36, 128, "Music: 50%"},
-	{2, 0, 85, 74, 150, 20, 10, 100, 300, 36, 255, "Realms Notifications: ON"},                    // inactive slider
-	{1, 1, 245, 74, 150, 20, 10, 142, 146, 36, 0, "Skin Customization..."},
-	{1, 3, 85, 98, 150, 20, 164, 142, 146, 36, 0, "Controls..."},                                  // focused
-	{1, 1, 140, 240, 200, 20, 60, 190, 200, 36, 0, "Done"},
-};
-#define COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
 
 static void stereo_pair(const char *name)
 {
@@ -1928,12 +2011,16 @@ int main(int argc, char **argv)
 	CHECK(a.type == UI_ACT_NONE && ui.selSlot == -1);
 	int bx, by, bw, bh;
 	ui_button_rect(UI_BTN_DROP, &bx, &by, &bw, &bh);
-	a = tap(bx + 5, by + 5);                           // Drop with nothing picked
-	CHECK(a.type == UI_ACT_NONE);
+	a = tap(bx + 5, by + 5);                           // Drop with nothing picked: one item from the hand (hotbar slot 2)
+	CHECK(a.type == UI_ACT_DROP && a.a == 2 && a.b == 1 && ui.selSlot == -1);
+	finish_soft_tap();
 	tap_slot(8);                                       // placeholder item, hotbar right edge
 	shot("04c_selected_placeholder");
 	a = tap(bx + 5, by + 5);
-	CHECK(a.type == UI_ACT_DROP && a.a == 8 && ui.selSlot == -1);
+	CHECK(a.type == UI_ACT_DROP && a.a == 8 && a.b == 1 && ui.selSlot == 8);   // stays selected for the next tap
+	finish_soft_tap();
+	a = tap_slot(8);
+	CHECK(a.type == UI_ACT_SELECT && a.a == 8 && ui.selSlot == -1);
 
 	// momentary soft buttons
 	ui_button_rect(UI_BTN_PICK, &bx, &by, &bw, &bh);

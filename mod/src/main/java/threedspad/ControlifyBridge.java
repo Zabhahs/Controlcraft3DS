@@ -69,6 +69,19 @@ public final class ControlifyBridge {
 		}
 	}
 
+	/** True while the button bound to "drop" is held on the 3DS. */
+	boolean dropHeld() {
+		ControllerEntity entity = controller;
+		if (entity == null) return false;
+		try {
+			var binding = entity.input().orElseThrow()
+					.getBinding(net.minecraft.resources.Identifier.fromNamespaceAndPath("controlify", "drop"));
+			return binding != null && binding.digitalNow();
+		} catch (RuntimeException e) {
+			return false;
+		}
+	}
+
 	private void attach() {
 		Optional<ControllerManager> managerOpt = Controlify.instance().getControllerManager();
 		if (managerOpt.isEmpty() || !(managerOpt.get() instanceof ControllerManagerAccess access)) return;

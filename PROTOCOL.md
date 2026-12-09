@@ -154,7 +154,7 @@ out as on the PC title screen. Cached on SD with the font, skin and icons.
 | 2+2 | circle pad x, y (s16, about +-156, up = positive y) |
 | 2+2 | C-stick x, y (s16, about +-146, up = positive y) |
 | 2+2 | touch x, y (u16, 320x240; only meaningful while KEY_TOUCH is set) |
-| 1 | soft buttons held on the touch UI: bit0 = left stick click ("Perspective" by default), bit1 = right stick click ("Swap hands" by default); bit2 = battery saver: the 3DS screens are off, so the PC sends no STATE / CHUNKS / INVENTORY until the bit clears (then it resends everything); bit3 = the system keyboard is open: the 3DS cannot send or receive until it closes, so the PC keeps the link alive without input for up to 120 s |
+| 1 | soft buttons held on the touch UI: bit0 = left stick click ("Perspective" by default), bit1 = right stick click ("Swap hands" by default); bit2 = battery saver: the 3DS screens are off, so the PC sends no STATE / CHUNKS / INVENTORY until the bit clears (then it resends everything); bit3 = the system keyboard is open: the 3DS cannot send or receive until it closes, so the PC keeps the link alive without input for up to 120 s; bit4 = the "Drop" touch button is held: after a drop-one action the PC keeps dropping single items from that slot, at 2.5 + 4 ln(1 + t) items a second once it has been held 0.4 s (t = seconds held, at most 20 a second) |
 | 1 | battery: bits 0-2 = level 0-5, bit 7 = charging; 0xFF = unknown. A battery change alone does not trigger a send; it rides on the heartbeat |
 
 22 bytes. Receivers must accept >= 20 (older forms lack the soft and/or battery bytes).
@@ -186,7 +186,7 @@ symbols on the Minecraft screen for the next 2 s.
 | --- | --- |
 | 4 | `3DSA` |
 | 1 | seq (u8, incremented per new action, starts at 1) |
-| 1 | action: 1 = swap slots a and b; 2 = select hotbar slot a; 3 = drop the whole stack in slot a |
+| 1 | action: 1 = swap slots a and b; 2 = select hotbar slot a; 3 = drop from slot a: the whole stack if b = 0, one item if b = 1 (then more while soft bit4 stays set) |
 | 1 | a |
 | 1 | b |
 

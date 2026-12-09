@@ -1,9 +1,9 @@
 {
   "defaults": {
     "controlify:jump": { "button": "controlify:button/east" },
-    "controlify:drop": { "button": "controlify:button/south" },
+    "controlify:drop": { "button": "controlify:button/west" },
     "controlify:inventory": { "button": "controlify:button/north" },
-    "controlify:sprint": { "button": "controlify:button/west" },
+    "controlify:sprint": { "button": "controlify:button/south" },
     "controlify:attack": { "button": "controlify:button/right_shoulder" },
     "controlify:use": { "button": "controlify:button/left_shoulder" },
     "controlify:next_slot": { "axis": "controlify:axis/right_trigger" },
@@ -23,7 +23,6 @@
     "controlify:inv_select": { "button": "controlify:button/east" },
     "controlify:inv_quick_move": { "button": "controlify:button/north" },
     "controlify:inv_take_half": { "button": "controlify:button/west" },
-    "controlify:drop_inventory": { "button": "controlify:button/south" },
     "controlify:vmouse_lclick": { "button": "controlify:button/east" },
     "controlify:vmouse_rclick": { "button": "controlify:button/west" },
     "controlify:vmouse_shift_click": { "button": "controlify:button/north" }

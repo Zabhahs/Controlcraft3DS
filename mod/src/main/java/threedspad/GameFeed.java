@@ -128,6 +128,7 @@ public final class GameFeed {
 		if (player != null && level != null) {
 			map.tick(level, player, epoch, tick);
 			inventory.tick(player, tick);
+			inventory.dropTick(mc, player, (link.input().soft() & PadInput.SOFT_DROP) != 0, bridge.dropHeld());
 		}
 	}
 

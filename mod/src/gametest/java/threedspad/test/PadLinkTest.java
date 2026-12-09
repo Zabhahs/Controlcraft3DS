@@ -124,6 +124,20 @@ public class PadLinkTest implements FabricClientGameTest {
 			pad.action(3, 4, 0);
 			check("drop empties the slot", await(() -> item(pad, 4) == 0, 60));
 
+			// The Drop button: a tap drops one item; holding it keeps dropping, faster and faster.
+			int before = pad.inventory[2] & 0xFF;
+			pad.action(3, 0, 1);
+			check("drop-one takes a single item", await(() -> (pad.inventory[2] & 0xFF) == before - 1, 60));
+			context.waitTicks(30);
+			check("a tap does not keep dropping", (pad.inventory[2] & 0xFF) == before - 1);
+			pad.setInput(0, 0, 0, 0, 0, 16);
+			pad.action(3, 0, 1);
+			context.waitTicks(7);
+			check("holding Drop waits before repeating", item(pad, 0) == stone && (pad.inventory[2] & 0xFF) == before - 2);
+			check("holding Drop keeps dropping", await(() -> item(pad, 0) == 0, 60));
+			pad.setInput(0, 0, 0, 0, 0, 0);
+			report.add("drop rate after 1 s / 3 s / 10 s held: " + threedspad.DropRate.at(20) + " / " + threedspad.DropRate.at(60) + " / " + threedspad.DropRate.at(200));
+
 			// --- controller input reaches the game (needs the game window focused, so reported, not required) ---
 			context.waitTicks(10);
 			int x0 = ByteBuffer.wrap(pad.state).order(ByteOrder.LITTLE_ENDIAN).getInt(3);
