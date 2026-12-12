@@ -278,6 +278,10 @@ public class PadLinkTest implements FabricClientGameTest {
 	/** D-pad left toggles a zoom key (Zoomify's in a real game, a stand-in mapping here) and is then hidden from Controlify. */
 	private void zoomChecks(FakePad pad) {
 		check("without a zoom mod d-pad left goes to Controlify", dpadLeftSeen(pad));
+		pressSelect(pad);
+		check("SELECT toggles on: held for Controlify after letting go", backDown());
+		pressSelect(pad);
+		check("a second SELECT press toggles off", !backDown());
 		KeyMapping zoom = context.computeOnClient(c -> new KeyMapping(ZOOM_KEY, InputConstants.UNKNOWN.getValue(), KeyMapping.Category.MISC));
 		System.setProperty("threedspad.zoomKey", ZOOM_KEY);
 		try {
@@ -318,6 +322,18 @@ public class PadLinkTest implements FabricClientGameTest {
 		pad.setInput(0, 0, 0, 0, 0, 0);
 		context.waitTicks(4);
 		return true;
+	}
+
+	private void pressSelect(FakePad pad) {
+		pad.setInput(4 /* SELECT */, 0, 0, 0, 0, 0);
+		context.waitTicks(4);
+		pad.setInput(0, 0, 0, 0, 0, 0);
+		context.waitTicks(4);
+	}
+
+	private boolean backDown() {
+		return context.computeOnClient(c -> controller().input().orElseThrow().rawStateNow()
+				.isButtonDown(Identifier.fromNamespaceAndPath("controlify", "button/back")));
 	}
 
 	/** Holds d-pad left and reports whether Controlify sees it held, then lets go. */

@@ -80,10 +80,10 @@ These are the defaults. The face buttons sit where they do on a PlayStation 4 co
 | R / L | Attack-destroy / use item-place block |
 | ZR / ZL | Next / previous hotbar slot |
 | D-pad down | Sneak (press once to sneak, again to stand up) |
-| D-pad right / left / up | Player list (hold) / pick block / radial menu |
-| D-pad left, with [Zoomify](https://modrinth.com/mod/zoomify) installed | Zoom: press once to zoom in, again to zoom out. Opening a menu, leaving the world or the 3DS disconnecting zooms back out. Pick block then has no 3DS button: bind it in Controlify (SELECT is free) or turn off "D-pad left zooms" |
+| D-pad right / up | Pick block / radial menu |
+| D-pad left | With [Zoomify](https://modrinth.com/mod/zoomify) installed, zoom: press once to zoom in, again to zoom out. Opening a menu, leaving the world or the 3DS disconnecting zooms back out. Without Zoomify: nothing by default (free to bind) |
 | START | Pause |
-| SELECT | Nothing by default (free to bind) |
+| SELECT | Player list: press once to show it, again to hide it (opening a menu hides it) |
 | Touch "Perspective", "Swap hands" | Change perspective / swap hands (they stand in for stick clicks) |
 | Touch "Chat" | Opens the 3DS keyboard; OK sends the line as chat (start it with / for a command). With quick commands set, it opens a list: "Chat..." or one tap per command |
 | Drag an item to another slot | Moves it there (swaps if the slot is taken) |

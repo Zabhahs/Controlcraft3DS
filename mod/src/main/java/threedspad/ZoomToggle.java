@@ -14,10 +14,10 @@ import threedspad.mixin.KeyMappingAccess;
  * next zooms out. Zoomify has no Controlify binding or API, so this drives its key mapping ("zoomify.key.zoom")
  * the way a keyboard would, and holds it down while zoomed: that works whether Zoomify's zoom key is set to hold
  * (its default) or to toggle. Zoomify is optional and not compiled against; without it nothing here does anything
- * and d-pad left stays whatever Controlify has bound to it (pick block by default).
+ * and d-pad left stays whatever Controlify has bound to it (nothing by default).
  *
  * While the zoom owns d-pad left (in a world, no screen open, option on) the button is hidden from Controlify, so
- * pick block does not fire with it. Menus still get it for navigation. Leaving that state lets go of the zoom.
+ * nothing bound to it there fires. Menus still get it for navigation. Leaving that state lets go of the zoom.
  */
 final class ZoomToggle {
 	static final String ZOOMIFY_KEY = "zoomify.key.zoom";

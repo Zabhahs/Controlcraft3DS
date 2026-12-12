@@ -42,10 +42,11 @@
 - The crafting grid, the result and the inventory work by touch like any
   other container (tap = shift-click, drag = move), with an arrow between the
   grid and the result.
-- With Zoomify installed, d-pad left no longer does pick block in game (menus
-  still get it for navigation). Bind pick block to another button in
-  Controlify (SELECT is free) or turn the option off to get it back. Without
-  Zoomify nothing changes.
+- **Buttons moved**: pick block is on d-pad right (was d-pad left) and SELECT
+  toggles the player list: press once to show it, again to hide it (it was a
+  hold on d-pad right). D-pad left is the Zoomify zoom, or free to bind
+  without Zoomify. Controlify keeps bindings you have already saved: reset
+  the 3DS's controls to their defaults in Controlify to get the new layout.
 
 ### Protocol
 - Controller crafting (older peers ignore these):

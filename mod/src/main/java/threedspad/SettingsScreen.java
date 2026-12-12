@@ -97,8 +97,8 @@ public final class SettingsScreen {
 				.option(bool("Use Controlify's toggle settings", "Off: sneak and sprint are toggles on the 3DS whatever Controlify "
 						+ "says (applies after a restart).", false, () -> s.controlifyToggles, v -> s.controlifyToggles = v))
 				.option(bool("D-pad left zooms (Zoomify)", "With Zoomify installed (it comes with Fabulously Optimized), "
-						+ "d-pad left zooms in while playing and a second press zooms out; pick block then has no 3DS button "
-						+ "unless you bind one in Controlify. Off, or without Zoomify: d-pad left does whatever Controlify "
+						+ "d-pad left zooms in while playing and a second press zooms out. "
+						+ "Off, or without Zoomify: d-pad left does whatever Controlify "
 						+ "binds to it.", d.zoomDpad, () -> s.zoomDpad, v -> s.zoomDpad = v))
 				.build();
 

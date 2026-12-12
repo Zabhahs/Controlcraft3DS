@@ -20,6 +20,7 @@ import dev.isxander.controlify.controllermanager.ControllerManager;
 import dev.isxander.controlify.controllermanager.UniqueControllerID;
 import dev.isxander.controlify.driver.Driver;
 import dev.isxander.controlify.utils.CUtil;
+import net.minecraft.client.Minecraft;
 import net.minecraft.resources.Identifier;
 import threedspad.mixin.ControllerManagerAccess;
 
@@ -147,6 +148,7 @@ public final class ControlifyBridge {
 	private final class PadDriver implements Driver {
 		private InputComponent inputComponent;
 		private BatteryLevelComponent batteryComponent;
+		private boolean selectOn, selectWasHeld;
 
 		@Override
 		public void addComponents(ControllerEntity controller) {
@@ -170,7 +172,14 @@ public final class ControlifyBridge {
 			state.setButton(GamepadInputs.WEST_BUTTON, pad.held(PadInput.KEY_Y));
 			state.setButton(GamepadInputs.LEFT_SHOULDER_BUTTON, pad.held(PadInput.KEY_L));
 			state.setButton(GamepadInputs.RIGHT_SHOULDER_BUTTON, pad.held(PadInput.KEY_R));
-			state.setButton(GamepadInputs.BACK_BUTTON, pad.held(PadInput.KEY_SELECT));
+			// SELECT toggles in game (the player list by default: press to show, press again to hide); in a
+			// screen it is a plain button and the toggle lets go.
+			boolean select = pad.held(PadInput.KEY_SELECT);
+			Minecraft mc = Minecraft.getInstance();
+			if (mc.gui.screen() != null || mc.player == null) selectOn = false;
+			else if (select && !selectWasHeld) selectOn = !selectOn;
+			selectWasHeld = select;
+			state.setButton(GamepadInputs.BACK_BUTTON, selectOn || (select && mc.gui.screen() != null));
 			state.setButton(GamepadInputs.START_BUTTON, pad.held(PadInput.KEY_START));
 			state.setButton(GamepadInputs.GUIDE_BUTTON, false);
 			state.setButton(GamepadInputs.DPAD_UP_BUTTON, pad.held(PadInput.KEY_DUP));
