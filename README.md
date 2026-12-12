@@ -38,7 +38,7 @@ Download the files from the [latest release](../../releases/latest).
 **PC**
 
 1. Install Fabric Loader, Fabric API and Controlify 4.1 for your Minecraft version (26.3 or 26.4) if you have not already. Controlcraft3DS 1.4.0 and older need Controlify 3.5 on 26.3; this version needs Controlify 4.1.
-2. Put `controlcraft3ds-1.4.0.jar` in your `.minecraft/mods` folder.
+2. Put `controlcraft3ds-1.5.0.jar` in your `.minecraft/mods` folder.
 
 **3DS** (either way)
 
@@ -167,7 +167,7 @@ to build.
 (Minecraft, Fabric API, Controlify, YACL, Mod Menu). The code is written so
 that both builds produce the same class files: the few places where 26.3 and
 26.4 differ in source go through `McCompat.java`. So the jar,
-`mod/build/libs/controlcraft3ds-1.4.0.jar`, is one for both versions, and the
+`mod/build/libs/controlcraft3ds-1.5.0.jar`, is one for both versions, and the
 release workflow builds and game-tests it on each and checks the jars have the same content (the manifest's informational
 `Fabric-Minecraft-Version` line aside). `gradlew runClientGameTest` (add `-Pmc=26.4` for 26.4) launches the game with a simulated 3DS and checks
 the whole PC side: link, Controlify controller, glyphs, bindings, map,

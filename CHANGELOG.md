@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.5.0 (mod and 3DS app)
 
 ### Minecraft 26.4
 - **Minecraft 26.4 support**, and 26.3 still works: one mod jar for both

@@ -39,7 +39,7 @@ enum { UI_BTN_PICK = 0, UI_BTN_SWAP = 1, UI_BTN_DROP = 2, UI_BTN_CHAT = 3, UI_BT
 
 #define UI_SOFT_PICK 0x01   // protocol soft-button bit0 ("Perspective", left stick click)
 #define UI_SOFT_SWAP 0x02   // protocol soft-button bit1 ("Swap hands", right stick click)
-#define UI_APP_VERSION "1.4.0"   // shown on the waiting screen; tools/make_cia.sh derives the CIA title version from it
+#define UI_APP_VERSION "1.5.0"   // shown on the waiting screen; tools/make_cia.sh derives the CIA title version from it
 #define UI_PROTO       5         // protocol version this app speaks (sent as input byte 22)
 #define UI_SOFT_SAVER 0x04  // protocol soft-button bit2: battery saver on, PC must stop sending UI data
 #define UI_SOFT_KEYBOARD 0x08 // protocol soft-button bit3: system keyboard open (set by main.c)
