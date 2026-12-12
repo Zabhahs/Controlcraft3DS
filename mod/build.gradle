@@ -2,6 +2,17 @@ plugins {
 	id 'net.fabricmc.fabric-loom' version "${loom_version}"
 }
 
+// The Minecraft version to compile and test against (versions/<mc>.properties), chosen
+// with -Pmc=26.4. The code is written so that every version gives the same class files
+// (see McCompat), so the jar is one for all of them; CI builds each and checks that.
+def mcFile = file("versions/${project.mc}.properties")
+if (!mcFile.exists()) {
+	throw new GradleException("No versions/${project.mc}.properties: -Pmc must be one of " + file('versions').list().findAll { it.endsWith('.properties') }.collect { it - '.properties' }.sort())
+}
+def mcProps = new Properties()
+mcFile.withInputStream { mcProps.load(it) }
+mcProps.each { k, v -> project.ext.set(k, v) }
+
 base {
 	archivesName = 'controlcraft3ds'
 }
@@ -20,6 +31,8 @@ loom {
 	runs.configureEach {
 		if (it.name == 'clientGameTest') {
 			it.vmArg '-Dthreedspad.ip=127.0.0.1'
+			// 26.4 skips software Vulkan (llvmpipe) unless told otherwise: CI and headless runs have nothing else
+			it.vmArg '-Drenderpearl.vulkan.allowcpudevice=true'
 		}
 	}
 }
@@ -41,10 +54,10 @@ dependencies {
 }
 
 processResources {
-	def version = project.version
-	inputs.property "version", version
+	def props = [version: project.version, minecraft_range: project.minecraft_range]
+	inputs.properties props
 	filesMatching("fabric.mod.json") {
-		expand "version": version
+		expand props
 	}
 }
 

@@ -1,0 +1,34 @@
+{
+  "defaults": {
+    "controlify:jump": ["controlify:button/south"],
+    "controlify:sprint": ["controlify:button/east"],
+    "controlify:toggle_sprint": [],
+    "controlify:inventory": ["controlify:button/north"],
+    "controlify:drop": ["controlify:button/west"],
+    "controlify:drop_stack": [],
+    "controlify:attack": ["controlify:button/right_shoulder"],
+    "controlify:use": ["controlify:button/left_shoulder"],
+    "controlify:next_slot": ["controlify:axis/right_trigger"],
+    "controlify:prev_slot": ["controlify:axis/left_trigger"],
+    "controlify:sneak": [],
+    "controlify:toggle_sneak": ["controlify:button/dpad_down"],
+    "controlify:open_chat": [],
+    "controlify:show_player_list": ["controlify:button/dpad_right"],
+    "controlify:pick_block": ["controlify:button/dpad_left"],
+    "controlify:radial_menu": ["controlify:button/dpad_up"],
+    "controlify:pause": ["controlify:button/start"],
+    "controlify:change_perspective": ["controlify:button/left_stick"],
+    "controlify:swap_hands": ["controlify:button/right_stick"],
+
+    "controlify:gui_press": ["controlify:button/south"],
+    "controlify:gui_back": ["controlify:button/east"],
+    "controlify:gui_abstract_action_1": ["controlify:button/west"],
+    "controlify:gui_abstract_action_2": ["controlify:button/north"],
+    "controlify:inv_select": ["controlify:button/south"],
+    "controlify:inv_quick_move": ["controlify:button/north"],
+    "controlify:inv_take_half": ["controlify:button/west"],
+    "controlify:vmouse_lclick": ["controlify:button/south"],
+    "controlify:vmouse_rclick": ["controlify:button/west"],
+    "controlify:vmouse_shift_click": ["controlify:button/north"]
+  }
+}

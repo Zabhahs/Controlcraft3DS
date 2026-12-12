@@ -26,7 +26,6 @@ import threedspad.mixin.TitleScreenAccess;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.gui.screens.multiplayer.ServerSelectionList;
 import net.minecraft.client.gui.screens.worldselection.WorldSelectionList;
-import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.input.MouseButtonInfo;
 import net.minecraft.client.multiplayer.ServerData;
@@ -229,6 +228,7 @@ final class MenuFeed {
 				return;
 			}
 			if (action.action() != ACTION_TAP) return;
+			McCompat.pointerInput(Minecraft.getInstance());
 
 			if (item.widget != null) {
 				AbstractWidget widget = item.widget;
@@ -249,9 +249,9 @@ final class MenuFeed {
 				if (!list.children().contains(entry)) return;
 				if (list.getSelected() == entry) {
 					// Second tap on the selected row: open it, as Enter or a double click would.
-					if (!entry.keyPressed(new KeyEvent(KEY_ENTER, 0, 0))) {
+					if (!entry.keyPressed(McCompat.keyPress(KEY_ENTER, 0, 0))) {
 						MouseButtonEvent click = new MouseButtonEvent(entry.getX() + entry.getWidth() / 2.0,
-								entry.getY() + entry.getHeight() / 2.0, new MouseButtonInfo(0, 0));
+								entry.getY() + entry.getHeight() / 2.0, new MouseButtonInfo(McCompat.leftButton(), 0));
 						entry.mouseClicked(click, true);
 					}
 				} else {
@@ -300,7 +300,7 @@ final class MenuFeed {
 		if (depth > 6) return;
 		for (GuiEventListener child : children) {
 			if (child instanceof AbstractSelectionList<?> inner) {
-				if (!inner.visible || list != null) continue;
+				if (!McCompat.visible(inner) || list != null) continue;
 				int listIndex = lists[0]++;
 				int index = 0;
 				for (GuiEventListener row : inner.children()) {
@@ -333,10 +333,10 @@ final class MenuFeed {
 					index++;
 				}
 			} else if (child instanceof ContainerEventHandler container) {
-				if (child instanceof AbstractWidget widget && !widget.visible) continue;
+				if (child instanceof AbstractWidget widget && !McCompat.visible(widget)) continue;
 				walk(container.children(), list, entry, entryIndex, fixed, listed, lists, depth + 1);
 			} else if (child instanceof AbstractWidget widget) {
-				if (!widget.visible || widget.getWidth() <= 0 || widget.getHeight() <= 0) continue;
+				if (!McCompat.visible(widget) || widget.getWidth() <= 0 || widget.getHeight() <= 0) continue;
 				Item item = new Item();
 				item.widget = widget;
 				item.x = widget.getX();

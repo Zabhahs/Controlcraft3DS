@@ -12,8 +12,8 @@ import java.util.function.BooleanSupplier;
 
 import javax.imageio.ImageIO;
 
-import dev.isxander.controlify.Controlify;
-import dev.isxander.controlify.controller.ControllerEntity;
+import dev.isxander.controlify.impl.Controlify;
+import dev.isxander.controlify.impl.controller.ControllerImpl;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
@@ -66,17 +66,26 @@ public class PadLinkTest implements FabricClientGameTest {
 						Controlify.instance().getCurrentController().map(e -> e == controller()).orElse(false)));
 				report.add("glyph map loaded for type: " + context.computeOnClient(c ->
 						Controlify.instance().inputFontMapper().getMappings(ControlifyBridge.TYPE).namespace()));
-				for (String bind : new String[] {"attack", "use", "jump", "sneak", "sprint", "next_slot", "prev_slot", "drop", "inventory",
+				for (String bind : new String[] {"attack", "use", "jump", "sneak", "toggle_sneak", "sprint", "next_slot", "prev_slot", "drop", "inventory",
 						"change_perspective", "pick_block", "swap_hands", "open_chat", "show_player_list", "radial_menu", "pause", "gui_press", "gui_back",
 						"inv_select", "drop_inventory", "vmouse_lclick"}) {
 					report.add("bind " + bind + " -> " + context.computeOnClient(c -> {
-						var binding = controller().input().orElseThrow()
-								.getBinding(Identifier.fromNamespaceAndPath("controlify", bind));
-						return binding == null ? "missing" : binding.boundInput().getRelevantInputs().toString();
+						var action = controller().input().getAction(Identifier.fromNamespaceAndPath("controlify", bind));
+						return action == null ? "missing" : action.bindings().stream().map(b -> b.input().physicalInputs()).toList().toString();
 					}));
 				}
 				check("glyphs use the 3DS mapping", context.computeOnClient(c -> Controlify.instance()
 						.inputFontMapper().getMappings(ControlifyBridge.TYPE).namespace().equals(ControlifyBridge.TYPE)));
+				check("3DS identified as its own controller type", context.computeOnClient(c ->
+						controller().info().type().id().equals(ControlifyBridge.TYPE)));
+				check("3DS default binds: toggle sneak on D-pad down, sprint on A", context.computeOnClient(c ->
+						bound("toggle_sneak", "button/dpad_down") && bound("sprint", "button/east") && bound("drop", "button/west")));
+				// Controlify re-identifies every controller on a resource reload; the 3DS must survive it.
+				ControllerImpl before = context.computeOnClient(c -> controller());
+				var reload = context.computeOnClient(c -> c.reloadResourcePacks());
+				context.waitFor(c -> reload.isDone() && c.gui.overlay() == null, 1200);
+				context.waitTicks(5);
+				check("3DS stays registered across a resource reload", controller() == before);
 			}
 
 			// --- assets on request ---
@@ -149,13 +158,13 @@ public class PadLinkTest implements FabricClientGameTest {
 			int z1 = ByteBuffer.wrap(pad.state).order(ByteOrder.LITTLE_ENDIAN).getInt(7);
 			double moved = Math.hypot(x1 - x0, z1 - z0) / 16.0;
 			report.add(String.format("circle pad forward for 2 s moved the player %.2f blocks", moved));
-			report.add("raw left-stick-up seen by Controlify: " + context.computeOnClient(c -> controller().input()
-					.orElseThrow().rawStateNow().getAxisState(Identifier.fromNamespaceAndPath("controlify", "axis/left_stick_up"))));
+			report.add("walk_forward seen by Controlify: " + context.computeOnClient(c -> controller().input()
+					.getAction(Identifier.fromNamespaceAndPath("controlify", "walk_forward")).continuous().getContinuous()));
 
 			pad.setInput(1 /* A */, 0, 0, 0, 0, 0);
 			context.waitTicks(4);
-			report.add("A held -> east button down in Controlify: " + context.computeOnClient(c -> controller().input()
-					.orElseThrow().rawStateNow().isButtonDown(Identifier.fromNamespaceAndPath("controlify", "button/east"))));
+			report.add("A held -> sprint held in Controlify: " + context.computeOnClient(c -> controller().input()
+					.getAction(Identifier.fromNamespaceAndPath("controlify", "sprint")).latch().isLatchActive()));
 			pad.setInput(0, 0, 0, 0, 0, 0);
 			context.waitTicks(10);
 			pad.chat("Hello from the 3DS");
@@ -491,10 +500,17 @@ public class PadLinkTest implements FabricClientGameTest {
 		ImageIO.write(image, "png", file.toFile());
 	}
 
-	private ControllerEntity controller() {
+	private ControllerImpl controller() {
 		return Controlify.instance().getControllerManager()
-				.flatMap(m -> m.getConnectedControllers().stream().filter(e -> e.uid().equals("threedspad-n3ds")).findFirst())
+				.flatMap(m -> m.getControllerByUid(ControlifyBridge.UID))
 				.orElse(null);
+	}
+
+	/** True when the 3DS has the given Controlify action bound to exactly that one input. */
+	private boolean bound(String action, String input) {
+		var a = controller().input().getAction(Identifier.fromNamespaceAndPath("controlify", action));
+		return a != null && a.bindings().size() == 1
+				&& a.bindings().getFirst().input().physicalInputs().equals(java.util.Set.of(Identifier.fromNamespaceAndPath("controlify", input)));
 	}
 
 	private boolean await(BooleanSupplier condition, int ticks) {

@@ -1,4 +1,5 @@
-# Builds the 3DS app (.3dsx + .cia) and the mod, and publishes them as the
+# Builds the 3DS app (.3dsx + .cia) and the mod, game-tests the mod on every
+# Minecraft version it supports (mod/versions/), and publishes them as the
 # latest GitHub release, whenever main holds a version that has no release yet.
 # The version comes from 3ds/source/ui.h (UI_APP_VERSION) and must match
 # mod/gradle.properties; the notes come from that version's CHANGELOG.md section.
@@ -69,25 +70,51 @@ jobs:
           distribution: temurin
           java-version: '25'
 
+      - name: Install a virtual screen and software Vulkan for the game test
+        if: steps.version.outputs.skip != 'true'
+        run: sudo apt-get update -q && sudo apt-get install -y -q xvfb mesa-vulkan-drivers
+
       - name: Fetch the mods the build compiles against
         if: steps.version.outputs.skip != 'true'
-        working-directory: mod/libs
-        run: |
-          get() { curl -fsSL -o "$1" "$2" && echo "$3  $1" | sha512sum -c -; }
-          get controlify-3.5.3+mc26.3-universal.jar \
-            https://cdn.modrinth.com/data/DOUdJVEm/versions/fo76vL20/controlify-3.5.3%2Bmc26.3-universal.jar \
-            cd4e64a9621dff200329b249dc63fc4542ce554db16c75c4b04cfa7495bf84e1a4bca0f89a7a9d4d425f6b6f23c8df52ab8ce323ee18ae49c6cf24858697bbf7
-          get yet_another_config_lib_v3-3.9.7+26.3-fabric.jar \
-            https://cdn.modrinth.com/data/1eAoo2KR/versions/s9SjoFu1/yet_another_config_lib_v3-3.9.7%2B26.3-fabric.jar \
-            f3957028dd31cae78f08aee3e768f61bd12c4c8423257d357bc3c1a2172047c769d37901f99775c7ffff1e5ee794025dc72738b2869cab06f1c2811841d68b24
-          get modmenu-21.0.2.jar \
-            https://cdn.modrinth.com/data/mOgUt4GM/versions/Gu63yAGP/modmenu-21.0.2.jar \
-            981670d772d33c463f817d7c93b2197ff3aad482a891795c12ce1d58f9415df436844f6ac8ebad48c15ec450e52c35964dd303aef8bcd53ff773104e0760688d
+        working-directory: mod
+        run: sh libs/fetch.sh
 
-      - name: Build the mod
+      # One jar runs on every Minecraft version in mod/versions/. It is compiled and
+      # game-tested against each of them, and must come out with the same content.
+      - name: Build and test the mod for each Minecraft version
         if: steps.version.outputs.skip != 'true'
         working-directory: mod
-        run: ./gradlew build --no-daemon
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/jars" "$RUNNER_TEMP/reports"
+          for mc in $(ls versions | sed -n 's/\.properties$//p'); do
+            echo "::group::Minecraft $mc"
+            ./gradlew clean build -Pmc="$mc" --no-daemon
+            cp "build/libs/controlcraft3ds-$VERSION.jar" "$RUNNER_TEMP/jars/mc$mc.jar"
+            status=0
+            xvfb-run -a -s "-screen 0 1280x800x24" ./gradlew runClientGameTest -Pmc="$mc" --no-daemon || status=$?
+            cp build/run/clientGameTest/threedspad-test/report.txt "$RUNNER_TEMP/reports/report-mc$mc.txt" || true
+            echo "::endgroup::"
+            [ "$status" = 0 ] || { echo "::error::game test failed on Minecraft $mc"; exit 1; }
+          done
+          # Same content apart from the Minecraft version Loom notes in the manifest (not checked by Fabric Loader)
+          for jar in "$RUNNER_TEMP"/jars/*.jar; do
+            unzip -q "$jar" -d "${jar%.jar}"
+            sed -i '/^Fabric-Minecraft-Version:/d' "${jar%.jar}/META-INF/MANIFEST.MF"
+          done
+          set -- "$RUNNER_TEMP"/jars/*/
+          for dir; do
+            diff -r "$1" "$dir" || { echo "::error::the mod jar differs between Minecraft versions: one jar cannot serve them all"; exit 1; }
+          done
+
+      - name: Keep the game test reports
+        if: always() && steps.version.outputs.skip != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: game-test-reports
+          path: ${{ runner.temp }}/reports/
+          if-no-files-found: ignore
 
       # ---- release ----
       - name: Publish
@@ -102,7 +129,7 @@ jobs:
           cp "mod/build/libs/controlcraft3ds-$VERSION.jar" out/
           cp qr-latest.png out/Controlcraft3DS-cia-qr.png
           {
-            echo "**PC:** put \`controlcraft3ds-$VERSION.jar\` in \`.minecraft/mods\` in place of the older Controlcraft3DS jar (needs Fabric API and Controlify; see the README)."
+            echo "**PC:** put \`controlcraft3ds-$VERSION.jar\` in \`.minecraft/mods\` in place of the older Controlcraft3DS jar. The same jar works on Minecraft $(sed -n 's/^minecraft_version=//p' mod/versions/*.properties | paste -sd/ -) (needs Fabric API and Controlify 4.1 for your Minecraft version; see the README)."
             echo "**3DS:** install \`Controlcraft3DS.cia\` with FBI (it updates an installed copy), or copy \`Controlcraft3DS.3dsx\` to \`sdmc:/3ds/Controlcraft3DS/\`."
             echo
             # this version's CHANGELOG section, its ### headings as ##
