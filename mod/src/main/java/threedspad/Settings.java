@@ -45,6 +45,7 @@ public final class Settings {
 	public String ip = "";           // the 3DS's address, for networks that block broadcasts
 	public String pair = "";         // this game's pairing symbols
 	public boolean controlifyToggles; // true: Controlify's own toggle sneak / sprint settings apply
+	public boolean zoomDpad = true;   // with Zoomify installed, d-pad left toggles its zoom in game
 
 	private static Settings current;
 	private static volatile int generation;
@@ -87,6 +88,7 @@ public final class Settings {
 		s.ip = p.getProperty("ip", "").trim();
 		s.pair = p.getProperty("pair", "").trim();
 		s.controlifyToggles = "controlify".equalsIgnoreCase(p.getProperty("toggles", "").trim());
+		s.zoomDpad = bool(p, "zoom_dpad", s.zoomDpad);
 		s.leftHanded = bool(p, "left_handed", s.leftHanded);
 		s.coordinates = bool(p, "coordinates", s.coordinates);
 		s.waypoints = bool(p, "waypoints", s.waypoints);
@@ -110,6 +112,7 @@ public final class Settings {
 		p.setProperty("ip", ip == null ? "" : ip.trim());
 		p.setProperty("pair", pair);
 		if (controlifyToggles) p.setProperty("toggles", "controlify");
+		p.setProperty("zoom_dpad", Boolean.toString(zoomDpad));
 		p.setProperty("left_handed", Boolean.toString(leftHanded));
 		p.setProperty("coordinates", Boolean.toString(coordinates));
 		p.setProperty("waypoints", Boolean.toString(waypoints));
@@ -130,7 +133,8 @@ public final class Settings {
 						+ "ip: leave empty to find the 3DS automatically. pair: the symbols this game shows when a 3DS "
 						+ "finds several games. top_screen / bottom_screen: map, inventory or off. led: off, damage or all. "
 						+ "dim_after / off_after: seconds without touching the 3DS screen, 0 = never. "
-						+ "command.N: a quick command for the 3DS Chat button, \"Label | /command\" or \"/command\".");
+						+ "command.N: a quick command for the 3DS Chat button, \"Label | /command\" or \"/command\". "
+						+ "zoom_dpad: with Zoomify installed, d-pad left toggles its zoom.");
 			}
 		} catch (IOException e) {
 			ThreeDSPadClient.LOGGER.warn("Could not write {}", file, e);

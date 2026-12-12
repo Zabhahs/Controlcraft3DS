@@ -27,7 +27,7 @@ real controller. No drivers, nothing installed system-wide on the PC.
 | Handheld | New Nintendo 3DS / 3DS XL / 2DS XL with custom firmware (Luma3DS) and the Homebrew Launcher. An old 3DS works without C-stick, ZL and ZR. |
 | Game | Minecraft: Java Edition **26.3** with [Fabric Loader](https://fabricmc.net/use/) 0.19 or newer |
 | Required mods | **[Controlify](https://modrinth.com/mod/controlify) 3.5.x** (and its own requirement, YetAnotherConfigLib) and **[Fabric API](https://modrinth.com/mod/fabric-api)** |
-| Optional mods | [Mod Menu](https://modrinth.com/mod/modmenu) (a settings button for this mod) and [Xaero's Minimap](https://modrinth.com/mod/xaeros-minimap) (waypoints) |
+| Optional mods | [Mod Menu](https://modrinth.com/mod/modmenu) (a settings button for this mod), [Xaero's Minimap](https://modrinth.com/mod/xaeros-minimap) (waypoints) and [Zoomify](https://modrinth.com/mod/zoomify) (zoom on d-pad left; part of [Fabulously Optimized](https://modrinth.com/modpack/fabulously-optimized)) |
 | Network | PC and 3DS on the same Wi-Fi network |
 
 ## Install
@@ -80,6 +80,7 @@ These are the defaults. The face buttons sit where they do on a PlayStation 4 co
 | ZR / ZL | Next / previous hotbar slot |
 | D-pad down | Sneak (press once to sneak, again to stand up) |
 | D-pad right / left / up | Player list (hold) / pick block / radial menu |
+| D-pad left, with [Zoomify](https://modrinth.com/mod/zoomify) installed | Zoom: press once to zoom in, again to zoom out. Opening a menu, leaving the world or the 3DS disconnecting zooms back out. Pick block then has no 3DS button: bind it in Controlify (SELECT is free) or turn off "D-pad left zooms" |
 | START | Pause |
 | SELECT | Nothing by default (free to bind) |
 | Touch "Perspective", "Swap hands" | Change perspective / swap hands (they stand in for stick clicks) |
@@ -120,6 +121,7 @@ Open them from Mod Menu (Mods > Controlcraft3DS > configure), or edit
 | Quick commands | none | Up to 8, each `Label \| text` or just `text`; a text starting with `/` is a command |
 | 3DS address | empty | Only for networks that block discovery (applies after a restart) |
 | Use Controlify's toggle settings | Off | See above |
+| D-pad left zooms (Zoomify) | On | With Zoomify installed, d-pad left toggles its zoom while playing (menus still get d-pad left). Off: d-pad left does what Controlify binds to it |
 
 The Connection page also shows this PC's address, to type on the 3DS when it
 offers "Enter PC address" (after 20 s without finding a game).
@@ -159,7 +161,8 @@ time and is not needed to build.
 The built mod is `mod/build/libs/controlcraft3ds-1.4.0.jar`. `gradlew runClientGameTest` launches the game with a simulated 3DS and checks
 the whole PC side: link, Controlify controller, glyphs, bindings, map,
 inventory, icons, touch actions, menus, text entry, joining a world, the skin,
-settings, the status light, a chest by touch, a 150-entry menu and the find packet.
+settings, the status light, a chest by touch, a 150-entry menu, the find packet and the d-pad zoom toggle
+(against a stand-in key, as Zoomify is not loaded in the test).
 
 **3DS app** (devkitPro with devkitARM, libctru and 3dstools):
 

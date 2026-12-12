@@ -12,11 +12,13 @@ import java.util.function.BooleanSupplier;
 
 import javax.imageio.ImageIO;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import dev.isxander.controlify.Controlify;
 import dev.isxander.controlify.controller.ControllerEntity;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
+import net.minecraft.client.KeyMapping;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.client.gui.screens.DirectJoinServerScreen;
@@ -34,6 +36,9 @@ import threedspad.ControlifyBridge;
  * and the touch-screen inventory actions.
  */
 public class PadLinkTest implements FabricClientGameTest {
+	/** A stand-in for Zoomify's zoom key mapping (the test does not load Zoomify). */
+	private static final String ZOOM_KEY = "key.threedspad_test.zoom";
+
 	private final List<String> report = new ArrayList<>();
 	private final List<String> failures = new ArrayList<>();
 	private ClientGameTestContext context;
@@ -158,6 +163,7 @@ public class PadLinkTest implements FabricClientGameTest {
 					.orElseThrow().rawStateNow().isButtonDown(Identifier.fromNamespaceAndPath("controlify", "button/east"))));
 			pad.setInput(0, 0, 0, 0, 0, 0);
 			context.waitTicks(10);
+			zoomChecks(pad);
 			pad.chat("Hello from the 3DS");
 			context.waitTicks(20);
 			context.takeScreenshot("threedspad-ingame");
@@ -267,6 +273,62 @@ public class PadLinkTest implements FabricClientGameTest {
 		describe(pad);
 		context.runOnClient(mc -> mc.gui.setScreen(new TitleScreen()));
 		check("back on the title screen", await(() -> find(pad, 1, "Singleplayer") >= 0, 100));
+	}
+
+	/** D-pad left toggles a zoom key (Zoomify's in a real game, a stand-in mapping here) and is then hidden from Controlify. */
+	private void zoomChecks(FakePad pad) {
+		check("without a zoom mod d-pad left goes to Controlify", dpadLeftSeen(pad));
+		KeyMapping zoom = context.computeOnClient(c -> new KeyMapping(ZOOM_KEY, InputConstants.UNKNOWN.getValue(), KeyMapping.Category.MISC));
+		System.setProperty("threedspad.zoomKey", ZOOM_KEY);
+		try {
+			pad.setInput(32 /* d-pad left */, 0, 0, 0, 0, 0);
+			context.waitTicks(4);
+			check("d-pad left zooms in", context.computeOnClient(c -> zoom.isDown()));
+			check("d-pad left is hidden from Controlify while it zooms", !context.computeOnClient(c -> controller().input()
+					.orElseThrow().rawStateNow().isButtonDown(Identifier.fromNamespaceAndPath("controlify", "button/dpad_left"))));
+			pad.setInput(0, 0, 0, 0, 0, 0);
+			context.waitTicks(4);
+			check("each toggle is one key press (for zoom keys set to toggle)", context.computeOnClient(c ->
+					zoom.consumeClick() && !zoom.consumeClick()));
+			context.waitTicks(10);
+			check("the zoom stays on after letting go", context.computeOnClient(c -> zoom.isDown()));
+			check("a second press zooms out", pressLeft(pad) && !context.computeOnClient(c -> zoom.isDown()));
+			pressLeft(pad);
+			context.runOnClient(mc -> mc.gui.setScreen(new PauseScreen(true)));
+			context.waitTicks(4);
+			check("opening a screen lets go of the zoom", !context.computeOnClient(c -> zoom.isDown()));
+			check("in a menu d-pad left reaches Controlify and does not zoom", dpadLeftSeen(pad)
+					&& !context.computeOnClient(c -> zoom.isDown()));
+			context.runOnClient(mc -> mc.gui.setScreen(null));
+			context.waitTicks(4);
+			threedspad.Settings.get().zoomDpad = false;
+			check("with the option off d-pad left goes to Controlify", dpadLeftSeen(pad) && !context.computeOnClient(c -> zoom.isDown()));
+		} finally {
+			threedspad.Settings.get().zoomDpad = true;
+			System.clearProperty("threedspad.zoomKey");
+			pad.setInput(0, 0, 0, 0, 0, 0);
+			context.waitTicks(4);
+		}
+	}
+
+	/** Presses and releases d-pad left on the 3DS; always true, for use inside a check. */
+	private boolean pressLeft(FakePad pad) {
+		pad.setInput(32 /* d-pad left */, 0, 0, 0, 0, 0);
+		context.waitTicks(4);
+		pad.setInput(0, 0, 0, 0, 0, 0);
+		context.waitTicks(4);
+		return true;
+	}
+
+	/** Holds d-pad left and reports whether Controlify sees it held, then lets go. */
+	private boolean dpadLeftSeen(FakePad pad) {
+		pad.setInput(32, 0, 0, 0, 0, 0);
+		context.waitTicks(4);
+		boolean seen = context.computeOnClient(c -> controller().input().orElseThrow().rawStateNow()
+				.isButtonDown(Identifier.fromNamespaceAndPath("controlify", "button/dpad_left")));
+		pad.setInput(0, 0, 0, 0, 0, 0);
+		context.waitTicks(4);
+		return seen;
 	}
 
 	/** Protocol 4: settings from the mod menu, the status LED, chests by touch, waypoints, long menus, finding the PC by address. */

@@ -49,10 +49,12 @@ public final class ControlifyBridge {
 	private static volatile boolean ready;
 
 	private final Supplier<PadInput> input;
+	private final ZoomToggle zoom;
 	private ControllerEntity controller;
 
-	public ControlifyBridge(Supplier<PadInput> input) {
+	ControlifyBridge(Supplier<PadInput> input, ZoomToggle zoom) {
 		this.input = input;
+		this.zoom = zoom;
 	}
 
 	static void markReady() {
@@ -173,7 +175,9 @@ public final class ControlifyBridge {
 			state.setButton(GamepadInputs.GUIDE_BUTTON, false);
 			state.setButton(GamepadInputs.DPAD_UP_BUTTON, pad.held(PadInput.KEY_DUP));
 			state.setButton(GamepadInputs.DPAD_DOWN_BUTTON, pad.held(PadInput.KEY_DDOWN));
-			state.setButton(GamepadInputs.DPAD_LEFT_BUTTON, pad.held(PadInput.KEY_DLEFT));
+			// With Zoomify installed, d-pad left toggles its zoom in game and Controlify does not see it (see ZoomToggle).
+			boolean left = pad.held(PadInput.KEY_DLEFT);
+			state.setButton(GamepadInputs.DPAD_LEFT_BUTTON, !zoom.takeDpadLeft(left) && left);
 			state.setButton(GamepadInputs.DPAD_RIGHT_BUTTON, pad.held(PadInput.KEY_DRIGHT));
 			// The 3DS sticks do not click; two touch-screen buttons stand in.
 			state.setButton(GamepadInputs.LEFT_STICK_BUTTON, (pad.soft() & PadInput.SOFT_LEFT_STICK) != 0);

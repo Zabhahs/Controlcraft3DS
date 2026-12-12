@@ -26,6 +26,7 @@ public final class GameFeed {
 	private final ContainerFeed containers;
 	private final XaeroWaypoints waypoints;
 	private final StatusLight light = new StatusLight();
+	private final ZoomToggle zoom = new ZoomToggle();
 	private final Icons icons = new Icons();
 	private final Assets assets = new Assets();
 
@@ -42,7 +43,7 @@ public final class GameFeed {
 
 	public GameFeed(Link link) {
 		this.link = link;
-		this.bridge = new ControlifyBridge(link::takeInput);
+		this.bridge = new ControlifyBridge(link::takeInput, zoom);
 		this.map = new MapFeed(link);
 		this.inventory = new InventoryFeed(link);
 		this.menu = new MenuFeed(link);
@@ -71,6 +72,7 @@ public final class GameFeed {
 
 		boolean connected = link.connected();
 		bridge.sync(connected);
+		zoom.tick(connected);
 		if (!connected) {
 			if (wasConnected) {
 				menu.clear();

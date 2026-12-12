@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### New
+- **Zoom on d-pad left** with [Zoomify](https://modrinth.com/mod/zoomify)
+  (optional; it is the zoom mod in Fabulously Optimized): press once to zoom
+  in, again to zoom out, while playing. Works whether Zoomify's zoom key is set
+  to hold or toggle. A menu opening, leaving the world or the 3DS
+  disconnecting zooms back out. "D-pad left zooms (Zoomify)" in the settings
+  (Connection) turns it off.
+
+### Changed
+- With Zoomify installed, d-pad left no longer does pick block in game (menus
+  still get it for navigation). Bind pick block to another button in
+  Controlify (SELECT is free) or turn the option off to get it back. Without
+  Zoomify nothing changes.
+
 ## 1.4.0 (mod and 3DS app)
 
 Both halves speak protocol 4; a 1.4.0 mod still works with a 1.3.x app and the
