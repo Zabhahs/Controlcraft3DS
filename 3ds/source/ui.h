@@ -40,7 +40,7 @@ enum { UI_BTN_PICK = 0, UI_BTN_SWAP = 1, UI_BTN_DROP = 2, UI_BTN_CHAT = 3, UI_BT
 #define UI_SOFT_PICK 0x01   // protocol soft-button bit0 ("Perspective", left stick click)
 #define UI_SOFT_SWAP 0x02   // protocol soft-button bit1 ("Swap hands", right stick click)
 #define UI_APP_VERSION "1.4.0"   // shown on the waiting screen; tools/make_cia.sh derives the CIA title version from it
-#define UI_PROTO       4         // protocol version this app speaks (sent as input byte 22)
+#define UI_PROTO       5         // protocol version this app speaks (sent as input byte 22)
 #define UI_SOFT_SAVER 0x04  // protocol soft-button bit2: battery saver on, PC must stop sending UI data
 #define UI_SOFT_KEYBOARD 0x08 // protocol soft-button bit3: system keyboard open (set by main.c)
 #define UI_SOFT_DROP 0x10   // protocol soft-button bit4: the Drop button is held (the PC repeats the drop)
@@ -217,9 +217,24 @@ typedef struct {
 typedef struct {
 	int32_t cx, cz;
 	uint8_t valid;
+	uint8_t rgb;                    // 1 = colours are c565 (CHUNKS RGB, type 13), else col (palette indexes)
 	uint8_t col[256];               // index = z * 16 + x
 	uint8_t hgt[256];               // height byte = clamp((blockY + 64) / 2, 0, 255)
+	uint16_t c565[256];             // RGB565, 0 = nothing here
 } UiChunk;
+
+// ---- map style (3DSM type 14) and radar (type 15), protocol 5: Xaero's Minimap settings ----
+#define UI_MAP_XAERO     0x01       // the PC's map follows Xaero's Minimap
+#define UI_MAP_ROTATE    0x02       // not north-locked: the map turns so the player faces up
+#define UI_MAP_RADAR     0x04       // radar dots (type 15) replace the STATE player list
+#define UI_MAP_ZOOM_DEF  16         // map pixels per block x 8: 2 px per block
+#define UI_MAP_ZOOM_MAX  96
+#define UI_MAX_DOTS      64
+typedef struct {
+	int32_t x16, z16;
+	uint8_t r, g, b, player;
+	char    name[17];
+} UiDot;
 
 typedef struct {
 	int32_t x16, z16;
@@ -381,6 +396,12 @@ typedef struct {
 	uint32_t    mapPressAt;
 	uint8_t     wpWanted;           // held long enough: main.c asks for a name
 	int32_t     wpX, wpZ;
+
+	// map style and radar (3DSM types 14, 15; protocol 5)
+	uint8_t     mapFlags;           // UI_MAP_*
+	uint8_t     mapZoom8;           // map pixels per block x 8
+	uint8_t     nDots;
+	UiDot       dots[UI_MAX_DOTS];
 
 	// status LED (STATE extension)
 	uint8_t  hurtSeq, haveHurtSeq;
@@ -550,6 +571,10 @@ int  ui_build_action(uint8_t *out, uint8_t seq, const UiAction *act, const char 
 int  ui_parse_settings(UiState *s, const uint8_t *p, int len);
 int  ui_parse_container(UiState *s, const uint8_t *p, int len);
 int  ui_parse_waypoints(UiState *s, const uint8_t *p, int len);
+// Protocol 5: Xaero's Minimap look (chunks in RGB, zoom and rotation, radar)
+int  ui_parse_chunks_rgb(UiState *s, const uint8_t *p, int len);
+int  ui_parse_map_style(UiState *s, const uint8_t *p, int len);
+int  ui_parse_radar(UiState *s, const uint8_t *p, int len);
 void ui_default_settings(UiSettings *set);
 // 1 while a container (chest, furnace...) replaces the inventory on the bottom screen.
 int  ui_container_active(const UiState *s);

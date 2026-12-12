@@ -25,7 +25,7 @@ public final class Link {
 	/** The mod listens here for "3DSF": a 3DS that was given this PC's address asks to be said hello to directly. */
 	public static final int FIND_PORT = 8890;
 	/** The protocol this mod speaks; a 3DS says which one it speaks in byte 22 of its input reports. */
-	public static final int PROTOCOL = 4;
+	public static final int PROTOCOL = 5;
 	private static final int FIND_MS = 15_000;          // a 3DSF keeps that 3DS on the hello list this long
 	private static final int PEER_TIMEOUT_MS = 3000;
 	private static final int STALE_INPUT_MS = 600;      // four missed heartbeats while something is held

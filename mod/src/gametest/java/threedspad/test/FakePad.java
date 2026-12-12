@@ -26,6 +26,7 @@ final class FakePad implements AutoCloseable {
 	private Menu pending;
 	volatile byte[] settings;   // last SETTINGS payload
 	volatile int settingsPackets, containerPackets, waypointPackets;
+	volatile int mapStylePackets, rgbChunkPackets, radarPackets; // protocol 5 (Xaero's Minimap look)
 	volatile Container container;
 	private Container pendingContainer;
 	volatile byte[] waypoints;
@@ -229,6 +230,9 @@ final class FakePad implements AutoCloseable {
 				waypoints = p;
 				waypointPackets++;
 			}
+			case 13 -> rgbChunkPackets++;
+			case 14 -> mapStylePackets++;
+			case 15 -> radarPackets++;
 			default -> { }
 		}
 	}

@@ -19,10 +19,12 @@ import net.minecraft.world.level.material.MapColor;
 /**
  * Turns the chunks around the player into vanilla-map colours (one colour byte and
  * one height byte per block column, the same colour ids and shading rules as an in-game map) and
- * streams the ones that changed.
+ * streams the ones that changed. With Xaero's Minimap installed and a version 5 3DS, the chunks Xaero has drawn
+ * go in Xaero's own colours instead, and its zoom, north lock and radar travel too (see {@link XaeroMap}).
  */
 final class MapFeed {
-	private static final int TYPE_CHUNKS = 4;
+	private static final int TYPE_CHUNKS = 4, TYPE_CHUNKS_RGB = 13, TYPE_MAP_STYLE = 14, TYPE_RADAR = 15;
+	private static final int MAX_DOTS = 64, MAX_NAMED = 12, NAME = 16;
 	private static final int RADIUS_X = 7, RADIUS_Z = 5; // chunks; the 3DS map is north-up and shows about 12.5 x 7.5
 	private static final int EXAMINED_PER_TICK = 12;
 	private static final int PACKETS_PER_TICK = 3;
@@ -43,6 +45,9 @@ final class MapFeed {
 	private final long[] sentTick = new long[256];
 	private final boolean[] sentValid = new boolean[256], sentTwice = new boolean[256];
 	private int cursor;
+	private final short[] rgb = new short[256];
+	private byte[] lastStyle, lastRadar;
+	private long styleTick, radarTick;
 
 	MapFeed(Link link) {
 		this.link = link;
@@ -51,6 +56,8 @@ final class MapFeed {
 	void reset() {
 		Arrays.fill(sentValid, false);
 		cursor = 0;
+		lastStyle = null;
+		lastRadar = null;
 	}
 
 	/** 256 x RGB for the colour bytes produced by {@link #colours}. */
@@ -72,6 +79,15 @@ final class MapFeed {
 	}
 
 	void tick(ClientLevel level, LocalPlayer player, int epoch, long tick) {
+		XaeroMap.Terrain terrain = null;
+		if (link.protocol() >= 5) {
+			XaeroMap xaero = XaeroMap.get();
+			XaeroMap.Style style = xaero.style();
+			sendStyle(style, tick);
+			if (style != null && style.radar() && tick % 2 == 0) sendRadar(xaero.radar(player), tick);
+			terrain = xaero.terrain();
+		}
+
 		int pcx = player.getBlockX() >> 4, pcz = player.getBlockZ() >> 4;
 		boolean ceiling = level.dimensionType().hasCeiling();
 		// Under a ceiling the map follows the player's height; in steps, so climbing a stair does not resend everything.
@@ -91,6 +107,17 @@ final class MapFeed {
 			if (north != null && north.isEmpty()) north = null;
 
 			byte[] colours = colours(level, chunk, north, cx, cz, ceiling, playerY);
+			boolean xaeroColours = terrain != null && terrain.chunk(cx, cz, rgb);
+			if (xaeroColours) {
+				// Xaero's colours (RGB565) with our heights for the 3D map.
+				byte[] both = new byte[768];
+				for (int k = 0; k < 256; k++) {
+					both[k * 2] = (byte) rgb[k];
+					both[k * 2 + 1] = (byte) (rgb[k] >> 8);
+				}
+				System.arraycopy(colours, 256, both, 512, 256);
+				colours = both;
+			}
 			int hash = Arrays.hashCode(colours);
 			int slot = (cx & 15) | ((cz & 15) << 4);
 			boolean same = sentValid[slot] && sentX[slot] == cx && sentZ[slot] == cz && sentHash[slot] == hash;
@@ -102,6 +129,13 @@ final class MapFeed {
 			sentHash[slot] = hash;
 			sentTick[slot] = tick;
 
+			if (xaeroColours) {
+				ByteBuffer one = ByteBuffer.allocate(3 + 8 + 768).order(ByteOrder.LITTLE_ENDIAN);
+				one.putShort((short) epoch).put((byte) 1).putInt(cx).putInt(cz).put(colours);
+				link.send(TYPE_CHUNKS_RGB, one.array(), one.position());
+				packets++;
+				continue;
+			}
 			if (packet == null) {
 				packet = ByteBuffer.allocate(3 + CHUNKS_PER_PACKET * 520).order(ByteOrder.LITTLE_ENDIAN);
 				packet.putShort((short) epoch).put((byte) 0);
@@ -115,6 +149,42 @@ final class MapFeed {
 			}
 		}
 		if (packet != null) flush(packet, inPacket);
+	}
+
+	/** MAP STYLE (PROTOCOL.md, type 14): on change and every 5 s. Without Xaero: the 3DS map's own style. */
+	private void sendStyle(XaeroMap.Style style, long tick) {
+		int flags = style == null ? 0 : 1 | (style.rotate() ? 2 : 0) | (style.radar() ? 4 : 0);
+		byte[] now = {(byte) flags, (byte) (style == null ? XaeroMap.ZOOM_DEFAULT : style.zoom8())};
+		if (Arrays.equals(now, lastStyle) && tick - styleTick < 100) return;
+		lastStyle = now;
+		styleTick = tick;
+		link.send(TYPE_MAP_STYLE, now, now.length);
+	}
+
+	/** RADAR (PROTOCOL.md, type 15): players first, then the nearest others; on change and every 0.5 s. */
+	private void sendRadar(List<XaeroMap.Dot> dots, long tick) {
+		if (dots == null) dots = List.of();
+		List<XaeroMap.Dot> sorted = new ArrayList<>(dots);
+		sorted.sort(Comparator.comparing((XaeroMap.Dot d) -> !d.player()).thenComparingDouble(XaeroMap.Dot::distance));
+		int n = Math.min(sorted.size(), MAX_DOTS), named = 0;
+		ByteBuffer out = ByteBuffer.allocate(1 + MAX_DOTS * 13 + MAX_NAMED * NAME).order(ByteOrder.LITTLE_ENDIAN);
+		out.put((byte) n);
+		for (int i = 0; i < n; i++) {
+			XaeroMap.Dot d = sorted.get(i);
+			out.putInt(d.x16()).putInt(d.z16());
+			out.put((byte) (d.rgb() >> 16)).put((byte) (d.rgb() >> 8)).put((byte) d.rgb());
+			out.put((byte) (d.player() ? 1 : 0));
+			byte[] name = d.player() && named < MAX_NAMED ? GameFeed.ascii(d.name(), NAME) : new byte[0];
+			int len = 0;
+			while (len < name.length && name[len] != 0) len++;
+			if (len > 0) named++;
+			out.put((byte) len).put(name, 0, len);
+		}
+		byte[] now = Arrays.copyOf(out.array(), out.position());
+		if (Arrays.equals(now, lastRadar) && tick - radarTick < 10) return;
+		lastRadar = now;
+		radarTick = tick;
+		link.send(TYPE_RADAR, now, now.length);
 	}
 
 	private void flush(ByteBuffer packet, int count) {

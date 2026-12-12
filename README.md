@@ -27,7 +27,7 @@ real controller. No drivers, nothing installed system-wide on the PC.
 | Handheld | New Nintendo 3DS / 3DS XL / 2DS XL with custom firmware (Luma3DS) and the Homebrew Launcher. An old 3DS works without C-stick, ZL and ZR. |
 | Game | Minecraft: Java Edition **26.3** with [Fabric Loader](https://fabricmc.net/use/) 0.19 or newer |
 | Required mods | **[Controlify](https://modrinth.com/mod/controlify) 3.5.x** (and its own requirement, YetAnotherConfigLib) and **[Fabric API](https://modrinth.com/mod/fabric-api)** |
-| Optional mods | [Mod Menu](https://modrinth.com/mod/modmenu) (a settings button for this mod), [Xaero's Minimap](https://modrinth.com/mod/xaeros-minimap) (waypoints) and [Zoomify](https://modrinth.com/mod/zoomify) (zoom on d-pad left; part of [Fabulously Optimized](https://modrinth.com/modpack/fabulously-optimized)) |
+| Optional mods | [Mod Menu](https://modrinth.com/mod/modmenu) (a settings button for this mod), [Xaero's Minimap](https://modrinth.com/mod/xaeros-minimap) (waypoints, and the 3DS map in its look, zoom, rotation and radar) and [Zoomify](https://modrinth.com/mod/zoomify) (zoom on d-pad left; part of [Fabulously Optimized](https://modrinth.com/modpack/fabulously-optimized)) |
 | Network | PC and 3DS on the same Wi-Fi network |
 
 ## Install

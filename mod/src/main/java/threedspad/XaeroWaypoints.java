@@ -110,14 +110,19 @@ final class XaeroWaypoints {
 		link.send(TYPE_WAYPOINTS, now, now.length);
 	}
 
-	/** The nearest 32 enabled, permanent waypoints (PROTOCOL.md, type 12). */
+	/**
+	 * The nearest 32 waypoints Xaero's minimap shows, as its own settings choose them (see
+	 * {@link XaeroMap#waypoints}); if those cannot be read, the enabled, permanent ones of the current set
+	 * (PROTOCOL.md, type 12).
+	 */
 	private byte[] encode(LocalPlayer player) throws ReflectiveOperationException {
 		record Wp(int x, int y, int z, int rgb, String symbol, String name, double d) {}
 		List<Wp> list = new ArrayList<>();
-		Object set = currentSet(null);
-		if (set != null) {
-			for (Object w : (Iterable<?>) getWaypoints.invoke(set)) {
-				if ((boolean) wpDisabled.invoke(w) || (boolean) wpTemporary.invoke(w)) continue;
+		List<?> shown = XaeroMap.get().waypoints(player, wpX, wpY, wpZ, wpDisabled);
+		Object set = shown == null ? currentSet(null) : null;
+		if (shown != null || set != null) {
+			for (Object w : shown != null ? shown : (Iterable<?>) getWaypoints.invoke(set)) {
+				if (shown == null && ((boolean) wpDisabled.invoke(w) || (boolean) wpTemporary.invoke(w))) continue;
 				int x = (int) wpX.invoke(w), y = (int) wpY.invoke(w), z = (int) wpZ.invoke(w);
 				Object color = wpColor.invoke(w);
 				int rgb = color == null ? 0xFFFFFF : (int) colorHex.invoke(color);
