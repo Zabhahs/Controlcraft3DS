@@ -69,14 +69,14 @@ public final class Pairing {
 
 	/** Draws the code over the HUD and over every screen while a 3DS is asking which game is which. */
 	static void registerOverlay(Link link) {
-		HudElementRegistry.addLast(Identifier.fromNamespaceAndPath("threedspad", "pairing"), (graphics, delta) -> {
+		HudElementRegistry.addLast(Identifier.fromNamespaceAndPath("threedspad", "pairing"), McCompat.hud(graphics -> {
 			Minecraft mc = Minecraft.getInstance();
 			if (mc.gui.screen() == null && link.identifyRequested()) draw(mc, graphics, link.pairCode());
-		});
+		}));
 		ScreenEvents.AFTER_INIT.register((mc, screen, width, height) ->
-				ScreenEvents.afterExtract(screen).register((s, graphics, mouseX, mouseY, delta) -> {
+				ScreenEvents.afterExtract(screen).register(McCompat.afterExtract((s, graphics) -> {
 					if (link.identifyRequested()) draw(mc, graphics, link.pairCode());
-				}));
+				})));
 	}
 
 	private static void draw(Minecraft mc, GuiGraphicsExtractor g, int code) {

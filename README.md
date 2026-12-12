@@ -26,8 +26,8 @@ real controller. No drivers, nothing installed system-wide on the PC.
 | | |
 | --- | --- |
 | Handheld | New Nintendo 3DS / 3DS XL / 2DS XL with custom firmware (Luma3DS) and the Homebrew Launcher. An old 3DS works without C-stick, ZL and ZR. |
-| Game | Minecraft: Java Edition **26.3** with [Fabric Loader](https://fabricmc.net/use/) 0.19 or newer |
-| Required mods | **[Controlify](https://modrinth.com/mod/controlify) 3.5.x** (and its own requirement, YetAnotherConfigLib) and **[Fabric API](https://modrinth.com/mod/fabric-api)** |
+| Game | Minecraft: Java Edition **26.3 or 26.4** with [Fabric Loader](https://fabricmc.net/use/) 0.19 or newer (the same mod jar works on both) |
+| Required mods | **[Controlify](https://modrinth.com/mod/controlify) 4.1.x** for your Minecraft version (and its own requirement, YetAnotherConfigLib) and **[Fabric API](https://modrinth.com/mod/fabric-api)** |
 | Optional mods | [Mod Menu](https://modrinth.com/mod/modmenu) (a settings button for this mod), [Xaero's Minimap](https://modrinth.com/mod/xaeros-minimap) (waypoints, and the 3DS map in its look, zoom, rotation and radar) and [Zoomify](https://modrinth.com/mod/zoomify) (zoom on d-pad left; part of [Fabulously Optimized](https://modrinth.com/modpack/fabulously-optimized)) |
 | Network | PC and 3DS on the same Wi-Fi network |
 
@@ -37,7 +37,7 @@ Download the files from the [latest release](../../releases/latest).
 
 **PC**
 
-1. Install Fabric Loader, Fabric API and Controlify for Minecraft 26.3 if you have not already.
+1. Install Fabric Loader, Fabric API and Controlify 4.1 for your Minecraft version (26.3 or 26.4) if you have not already. Controlcraft3DS 1.4.0 and older need Controlify 3.5 on 26.3; this version needs Controlify 4.1.
 2. Put `controlcraft3ds-1.4.0.jar` in your `.minecraft/mods` folder.
 
 **3DS** (either way)
@@ -107,7 +107,7 @@ These are the defaults. The face buttons sit where they do on a PlayStation 4 co
 | Map on the bottom screen: press and hold a spot | Makes a Xaero's Minimap waypoint there (name it on the keyboard) |
 | Any touch while the screens are dimmed or off | Wakes them (a touch on dark screens does nothing else) |
 
-Sneak is a toggle and sprint is held, whatever Controlify's own "toggle sneak / toggle sprint" switches say. To let those switches decide instead, turn on "Use Controlify's toggle settings" in the mod's settings (Connection).
+Sneak is a toggle and sprint is held: D-pad down is bound to Controlify's "Toggle Sneak" and A to "Sprint". Controlify 4 has no separate toggle switches any more; to hold-to-sneak instead, bind "Sneak" in Controlify's controls and unbind "Toggle Sneak" (the mod's "Use Controlify's toggle settings" option no longer changes anything).
 
 ## Settings
 
@@ -125,7 +125,6 @@ Open them from Mod Menu (Mods > Controlcraft3DS > configure), or edit
 | Notification light | Hurt + effects | Off; flash in the damage type's colour when hurt; or that plus the colours of your status effects |
 | Quick commands | none | Up to 8, each `Label \| text` or just `text`; a text starting with `/` is a command |
 | 3DS address | empty | Only for networks that block discovery (applies after a restart) |
-| Use Controlify's toggle settings | Off | See above |
 | D-pad left zooms (Zoomify) | On | With Zoomify installed, d-pad left toggles its zoom while playing (menus still get d-pad left). Off: d-pad left does what Controlify binds to it |
 
 The Connection page also shows this PC's address, to type on the 3DS when it
@@ -154,16 +153,23 @@ Windows game (run `Start-3DSPad.bat`). It needs no mod, and gives no map or inve
 ## Building from source
 
 **Mod** (Java 25 JDK; Gradle downloads itself). The mod compiles against
-Controlify, which is not redistributed here: download
-`controlify-3.5.3+mc26.3-universal.jar`,
-`yet_another_config_lib_v3-3.9.7+26.3-fabric.jar` and `modmenu-21.0.2.jar`
-into `mod/libs/` first. Xaero's Minimap is only reached by reflection at run
-time and is not needed to build.
+Controlify, YACL and Mod Menu, which are not redistributed here:
+`sh libs/fetch.sh` downloads them into `mod/libs/` and checks their hashes.
+Xaero's Minimap is only reached by reflection at run time and is not needed
+to build.
 
     cd mod
-    gradlew build
+    sh libs/fetch.sh
+    gradlew build              # against Minecraft 26.3 (the default)
+    gradlew build -Pmc=26.4    # against Minecraft 26.4
 
-The built mod is `mod/build/libs/controlcraft3ds-1.4.0.jar`. `gradlew runClientGameTest` launches the game with a simulated 3DS and checks
+`mod/versions/<mc>.properties` holds what differs per Minecraft version
+(Minecraft, Fabric API, Controlify, YACL, Mod Menu). The code is written so
+that both builds produce the same class files: the few places where 26.3 and
+26.4 differ in source go through `McCompat.java`. So the jar,
+`mod/build/libs/controlcraft3ds-1.4.0.jar`, is one for both versions, and the
+release workflow builds and game-tests it on each and checks the jars have the same content (the manifest's informational
+`Fabric-Minecraft-Version` line aside). `gradlew runClientGameTest` (add `-Pmc=26.4` for 26.4) launches the game with a simulated 3DS and checks
 the whole PC side: link, Controlify controller, glyphs, bindings, map,
 inventory, icons, touch actions, menus, text entry, joining a world, the skin,
 settings, the status light, a chest by touch, controller crafting at a crafting table, a 150-entry menu, the find packet and the d-pad zoom toggle
@@ -199,12 +205,13 @@ versions, add the changelog section, merge.
 
 ### Controlify versions
 
-Only `ControlifyBridge.java` and one mixin accessor touch Controlify's
-internals; the button glyphs, default bindings and controller icon are plain
-resource files. For Controlify 4.x the same hooks exist under new names
-(`ControllerImpl`, `impl.driver.Driver`, a public
-`ControllerManager.addController`) and the resource folder `controllers/`
-became `controller/`, so the port is that one class plus moving three files.
+Only `ControlifyBridge.java` touches Controlify's internals (Controlify 4.1:
+`ControllerImpl`, `impl.driver.Driver`, the public
+`ControllerManager.addController`); the button glyphs, default bindings,
+controller icon and the controller's made-up HID
+(`assets/controlify/controller/controller_identification.json5`, so a
+resource reload keeps the 3DS) are plain resource files. The mod accepts
+Controlify 4.1.x only, as its internals can change between minor versions.
 
 ## Licence
 

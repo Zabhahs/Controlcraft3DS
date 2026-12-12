@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+### Minecraft 26.4
+- **Minecraft 26.4 support**, and 26.3 still works: one mod jar for both
+  (`minecraft` `>=26.3 <26.5`). The release workflow compiles and game-tests the
+  mod on each version and checks that the jars have the same content.
+- **Needs Controlify 4.1** (`>=4.1.0 <4.2.0`) for your Minecraft version, in place
+  of Controlify 3.5: there is no Controlify 3.5 for 26.4. The 3DS is added
+  through Controlify 4's public `ControllerManager.addController`, so the mixin
+  into Controlify is gone. It gets its own made-up HID in Controlify's
+  controller list, so Controlify's re-identification on every resource reload
+  no longer drops it.
+- The default binds, glyph map and glyph font moved to Controlify 4's formats
+  (`controller/default_bind`, `controller/font_mapping`, glyphs from U+E000).
+  D-pad down is bound to "Toggle Sneak" and A to
+  "Sprint"; "Drop stack" and "Toggle sprint" are unbound so they do not clash.
+- Controlify 4 has no toggle-sneak / toggle-sprint switches, so the "Use
+  Controlify's toggle settings" option is gone; rebind "Sneak" / "Toggle
+  Sneak" in Controlify instead.
+
+### Build
+- `mod/versions/<mc>.properties` holds the per-version Minecraft, Fabric API,
+  Controlify, YACL and Mod Menu versions; `gradlew build -Pmc=26.4` builds against
+  26.4 (26.3 is the default). `sh mod/libs/fetch.sh` downloads and checks the
+  compile-time mods. `McCompat.java` covers the 26.3/26.4 differences
+  (`AbstractWidget.visible`, `KeyEvent`, Fabric API's HUD and screen-extract
+  listeners, and 26.4 ignoring clicks unless the last input was the mouse: a
+  3DS tap now counts as mouse input, so menu taps keep working after the
+  controller was used; and 26.4's SDL mouse-button numbering, so tapping the
+  selected world or server opens it).
+- The game test checks the 3DS's controller type and default binds and that it
+  survives a resource reload.
+
 ### New
 - **Zoom on d-pad left** with [Zoomify](https://modrinth.com/mod/zoomify)
   (optional; it is the zoom mod in Fabulously Optimized): press once to zoom

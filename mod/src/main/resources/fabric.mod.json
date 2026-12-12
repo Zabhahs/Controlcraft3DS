@@ -21,10 +21,10 @@
 	"mixins": ["threedspad.mixins.json"],
 	"depends": {
 		"fabricloader": ">=0.19",
-		"minecraft": "~26.3",
+		"minecraft": "${minecraft_range}",
 		"java": ">=25",
 		"fabric-api": "*",
-		"controlify": ">=3.5.0 <3.6.0"
+		"controlify": ">=4.1.0 <4.2.0"
 	},
 	"suggests": {
 		"modmenu": "*",

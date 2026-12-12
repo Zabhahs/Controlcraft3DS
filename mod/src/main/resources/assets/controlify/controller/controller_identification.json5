@@ -1,0 +1,9 @@
+// Added to Controlify's own list: the 3DS (see threedspad.ControlifyBridge.HID).
+// 0x10000 is no USB product id, so no real controller is mistaken for it.
+[
+  {
+    "friendly_name": "New Nintendo 3DS",
+    "id": "threedspad:n3ds",
+    "hids": [[0x3d5, 0x10000]]
+  }
+]

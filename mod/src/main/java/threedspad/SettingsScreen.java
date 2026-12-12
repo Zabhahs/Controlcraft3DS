@@ -94,8 +94,6 @@ public final class SettingsScreen {
 						.binding("", () -> s.ip, v -> s.ip = v.trim())
 						.controller(StringControllerBuilder::create)
 						.build())
-				.option(bool("Use Controlify's toggle settings", "Off: sneak and sprint are toggles on the 3DS whatever Controlify "
-						+ "says (applies after a restart).", false, () -> s.controlifyToggles, v -> s.controlifyToggles = v))
 				.option(bool("D-pad left zooms (Zoomify)", "With Zoomify installed (it comes with Fabulously Optimized), "
 						+ "d-pad left zooms in while playing and a second press zooms out. "
 						+ "Off, or without Zoomify: d-pad left does whatever Controlify "
