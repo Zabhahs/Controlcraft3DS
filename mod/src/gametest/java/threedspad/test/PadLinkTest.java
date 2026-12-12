@@ -351,6 +351,9 @@ public class PadLinkTest implements FabricClientGameTest {
 			check("closing the chest is mirrored", await(() -> pad.container != null && (pad.container.flags & 1) == 0, 100));
 		}
 
+		// --- a crafting table: touch layout flag, controller crafting ---
+		craftingChecks(pad, world);
+
 		// --- waypoints: without Xaero's Minimap nothing is sent and a request is ignored ---
 		pad.makeWaypoint(10, 20, "Base");
 		context.waitTicks(40);
@@ -380,6 +383,63 @@ public class PadLinkTest implements FabricClientGameTest {
 		// --- a 3DS that knows the PC's address asks for hellos ---
 		pad.find(8890);
 		check("a find packet makes the PC answer that address", await(() -> threedspad.ThreeDSPadClient.link().foundAddress() != null, 60));
+	}
+
+	/** Controller crafting: recipes for the open crafting table, the search, crafting through the recipe book, B to close. */
+	private void craftingChecks(FakePad pad, TestSingleplayerContext world) {
+		world.getServer().runCommand("clear @p minecraft:oak_planks");
+		world.getServer().runCommand("give @p minecraft:oak_log 2");
+		world.getServer().runCommand("recipe give @p *");
+		world.getServer().runCommand("execute at @p run setblock ~-2 ~ ~ minecraft:crafting_table");
+		world.getServer().runCommand("execute at @p run setblock ~-2 ~1 ~ minecraft:air");
+		context.waitTicks(5);
+		context.runOnClient(mc -> {
+			net.minecraft.core.BlockPos pos = mc.player.blockPosition().west(2);
+			mc.gameMode.useItemOn(mc.player, net.minecraft.world.InteractionHand.MAIN_HAND, new net.minecraft.world.phys.BlockHitResult(
+					net.minecraft.world.phys.Vec3.atCenterOf(pos), net.minecraft.core.Direction.UP, pos, false));
+		});
+		int planks = BuiltInRegistries.ITEM.getId(Items.OAK_PLANKS);
+		boolean table = await(() -> pad.container != null && (pad.container.flags & 5) == 5 && pad.container.slots.length == 46, 200);
+		check("a crafting table is mirrored and flagged for controller crafting (46 slots)", table);
+		if (!table) return;
+		check("its craftable recipes arrive, oak planks among them", await(() -> indexOf(pad.recipes, planks) >= 0 && pad.recipes.open, 100));
+		FakePad.Recipes all = pad.recipes;
+		report.add("craftable at the table: " + (all == null ? 0 : all.items.length) + " recipes");
+		pad.recipeSearch("planks");
+		boolean searched = await(() -> pad.recipes != null && "planks".equals(pad.recipes.query) && indexOf(pad.recipes, planks) >= 0, 60);
+		check("a search filters the list and is echoed back", searched && pad.recipes.items.length < all.items.length);
+		if (searched) {
+			FakePad.Recipes r = pad.recipes;
+			int log = BuiltInRegistries.ITEM.getId(Items.OAK_LOG);
+			pad.recipeCraft(false, r.rev, indexOf(r, planks), planks);
+			check("A crafts the selected recipe into the inventory (4 oak planks)", await(() -> total(pad, planks) == 4, 60));
+			pad.recipeCraft(false, (pad.recipes.rev + 7) & 0xFFFF, indexOf(pad.recipes, planks), planks);
+			context.waitTicks(10);
+			check("a craft aimed at an older list is ignored", total(pad, planks) == 4);
+			int logs = total(pad, log);
+			report.add("oak logs left for X: " + logs);
+			FakePad.Recipes r2 = pad.recipes;
+			pad.recipeCraft(true, r2.rev, indexOf(r2, planks), planks);
+			check("X crafts as many as possible (every log)", logs > 0 && await(() -> total(pad, log) == 0 && total(pad, planks) == 4 + 4 * logs, 60));
+		}
+		context.takeScreenshot("threedspad-crafting");
+		pad.containerAction(7, 0, 0);
+		check("B closes the crafting table", await(() -> pad.container != null && (pad.container.flags & 1) == 0
+				&& pad.recipes != null && !pad.recipes.open, 100));
+	}
+
+	/** How many of that item the player has, as the mirrored container shows it. */
+	private static int total(FakePad pad, int item) {
+		FakePad.Container c = pad.container;
+		int n = 0;
+		if (c != null) for (FakePad.Slot slot : c.slots) if (slot.item == item && (slot.flags & 2) != 0) n += slot.count;
+		return n;
+	}
+
+	private static int indexOf(FakePad.Recipes r, int item) {
+		if (r == null) return -1;
+		for (int i = 0; i < r.items.length; i++) if (r.items[i] == item) return i;
+		return -1;
 	}
 
 	/** Where the LED extension starts in the last STATE, or -1 if it is missing or malformed. */

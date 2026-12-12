@@ -10,7 +10,8 @@ real controller. No drivers, nothing installed system-wide on the PC.
 - **Bottom screen:** your inventory. Tap to move, select and drop items.
 - **Menus:** whenever a Minecraft menu is open (title screen, world and server lists, options, pause menu, menus from other mods) it appears on the 3DS as touch buttons, with an overview on the top screen that floats in 3D. The title screen shows your resource pack's Minecraft logo and the splash text in 3D instead. Text boxes (server address, world name) open the 3DS keyboard.
 - **Matches your resource pack:** font, buttons, slots, tooltips, hearts and item icons come from the packs you have loaded, and are kept on the SD card so each pack is only transferred once.
-- **Chests and other containers by touch:** tap a stack to move it across, drag it to a slot, drag it off the panel to throw it; "Take all", "Store all" and "Store same" for chests, shulker boxes, hoppers and dispensers.
+- **Chests and other containers by touch:** scaled to fill the bottom screen. Tap a stack to move it across, drag it to a slot, drag it onto "Throw" to throw it; "Take all", "Store all" and "Store same" for chests, shulker boxes, hoppers and dispensers.
+- **Controller crafting:** at a crafting table the top screen lists what you can craft; pick with the circle pad or D-pad, A crafts, X crafts as many as you can, and the magnifier on the bottom screen searches with the 3DS keyboard.
 - **Status light:** the 3DS notification LED flashes in the colour of the damage you take (fire orange, drowning blue, fall yellow...) and glows in the colours of your status effects.
 - **Waypoints** from [Xaero's Minimap](https://modrinth.com/mod/xaeros-minimap) (optional) appear on the 3DS map; with the map on the bottom screen, press and hold a spot to make one there.
 - **Battery saver:** one tap turns both screens off and leaves a pure controller. The screens also dim after 30 s and turn off after 60 s without a touch; a tap wakes them.
@@ -96,7 +97,11 @@ These are the defaults. The face buttons sit where they do on a PlayStation 4 co
 | In menus: tap a text box | Opens the 3DS keyboard |
 | Chest / furnace / other container: tap a stack | Moves it to the other side (like shift-click) |
 | Container: drag a stack to a slot | Moves it there (swaps if the slot is taken) |
-| Container: drag a stack off the panel | Throws the whole stack |
+| Container: drag a stack onto "Throw" | Throws the whole stack |
+| Crafting table: circle pad / D-pad | Picks a recipe on the top screen (these buttons, A, B and X stay with the 3DS while the table is open) |
+| Crafting table: A / X | Crafts the picked recipe once / as many times as you can |
+| Crafting table: B | Clears the search; with no search, closes the table |
+| Crafting table: tap the magnifier | Search the recipes by name with the 3DS keyboard |
 | Chest: "Take all" / "Store all" / "Store same" | Empties the chest into your inventory / puts your main inventory (not the hotbar) in / puts in only items the chest already holds |
 | Map on the bottom screen: press and hold a spot | Makes a Xaero's Minimap waypoint there (name it on the keyboard) |
 | Any touch while the screens are dimmed or off | Wakes them (a touch on dark screens does nothing else) |
@@ -133,7 +138,7 @@ offers "Enter PC address" (after 20 s without finding a game).
 - Item icons are built from texture files. Full blocks are drawn as cubes; a few
   specially rendered items (banners, heads, shields, beds...) get a plain stand-in.
 - **More than one game on the network:** every game has its own three coloured shapes (red, green, blue or yellow circles, squares and triangles). If the 3DS finds several games it lists their shapes, and each of those games shows its own on screen: tap the row that matches. The 3DS remembers your choice and goes straight to that game next time; hold L + R while it is searching to choose again. A second 3DS only sees games that do not have a 3DS yet. With a single game nothing is asked.
-- While a container is open the bottom screen shows it instead of the inventory, at the same scale as on the PC.
+- While a container is open the bottom screen shows it instead of the inventory, scaled up to fill the screen. At a crafting table the top screen shows the recipes you can craft, whatever it is set to.
 - Menus of up to 400 entries are mirrored (96 with a 3DS app older than 1.4.0).
 - The settings take effect on the 3DS as soon as you save them; there is nothing to set on the 3DS itself.
 - The 3DS keeps up to 8 resource-pack sets in `sdmc:/3ds/controlcraft3ds/packs/` and replaces the least recently used one by itself.
@@ -159,7 +164,7 @@ time and is not needed to build.
 The built mod is `mod/build/libs/controlcraft3ds-1.4.0.jar`. `gradlew runClientGameTest` launches the game with a simulated 3DS and checks
 the whole PC side: link, Controlify controller, glyphs, bindings, map,
 inventory, icons, touch actions, menus, text entry, joining a world, the skin,
-settings, the status light, a chest by touch, a 150-entry menu and the find packet.
+settings, the status light, a chest by touch, controller crafting at a crafting table, a 150-entry menu and the find packet.
 
 **3DS app** (devkitPro with devkitARM, libctru and 3dstools):
 

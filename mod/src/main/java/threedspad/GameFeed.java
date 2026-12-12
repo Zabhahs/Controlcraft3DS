@@ -16,7 +16,7 @@ public final class GameFeed {
 	private static final int TYPE_FONT = 1, TYPE_PALETTE = 2, TYPE_STATE = 3, TYPE_ICON = 6, TYPE_SKIN = 8, TYPE_LOGO = 9, TYPE_SETTINGS = 10;
 	private static final int REQUEST_FONT = 1, REQUEST_PALETTE = 2, REQUEST_ICON = 6, REQUEST_SKIN = 8, REQUEST_LOGO = 9;
 	private static final int MAX_PLAYERS = 12;
-	private static final int ACTION_CHAT = 6, ACTION_CONTAINER = 7, ACTION_WAYPOINT = 8;
+	private static final int ACTION_CHAT = 6, ACTION_CONTAINER = 7, ACTION_WAYPOINT = 8, ACTION_RECIPE_SEARCH = 9, ACTION_RECIPE_CRAFT = 10;
 
 	private final Link link;
 	private final ControlifyBridge bridge;
@@ -24,6 +24,7 @@ public final class GameFeed {
 	private final InventoryFeed inventory;
 	private final MenuFeed menu;
 	private final ContainerFeed containers;
+	private final RecipeFeed recipes;
 	private final XaeroWaypoints waypoints;
 	private final StatusLight light = new StatusLight();
 	private final Icons icons = new Icons();
@@ -47,6 +48,7 @@ public final class GameFeed {
 		this.inventory = new InventoryFeed(link);
 		this.menu = new MenuFeed(link);
 		this.containers = new ContainerFeed(link);
+		this.recipes = new RecipeFeed(link);
 		this.waypoints = new XaeroWaypoints(link);
 	}
 
@@ -75,6 +77,7 @@ public final class GameFeed {
 			if (wasConnected) {
 				menu.clear();
 				containers.clear();
+				recipes.clear();
 			}
 			wasConnected = false;
 			lastLevel = null; // do not keep a world alive just because a 3DS once saw it
@@ -94,6 +97,7 @@ public final class GameFeed {
 			inventory.reset();
 			menu.reset();
 			containers.reset();
+			recipes.reset();
 			waypoints.reset();
 			sentSettings = -1;
 			icons.clear();
@@ -105,6 +109,7 @@ public final class GameFeed {
 			if (!wasSaving) {
 				menu.clear();
 				containers.clear();
+				recipes.clear();
 			}
 			wasSaving = true;
 			link.requests.clear();
@@ -120,6 +125,7 @@ public final class GameFeed {
 			wasTyping = false;
 			menu.reset();
 			containers.reset();
+			recipes.reset();
 		}
 
 		if (wasSaving) {
@@ -128,6 +134,7 @@ public final class GameFeed {
 			inventory.reset();
 			menu.reset();
 			containers.reset();
+			recipes.reset();
 			waypoints.reset();
 		}
 
@@ -140,6 +147,8 @@ public final class GameFeed {
 			if (action.action() == ACTION_CHAT) chat(player, action.text());
 			else if (action.action() == ACTION_CONTAINER) {
 				if (player != null) containers.apply(mc, player, action);
+			} else if (action.action() == ACTION_RECIPE_SEARCH || action.action() == ACTION_RECIPE_CRAFT) {
+				if (player != null) recipes.apply(mc, player, action);
 			} else if (action.action() == ACTION_WAYPOINT) {
 				if (player != null && Settings.get().waypoints) waypoints.create(player, action);
 			} else if (action.action() >= 4) menu.apply(mc, action);
@@ -152,6 +161,7 @@ public final class GameFeed {
 		if (tick % 2 == 0) sendState(player, level, protocol);
 		menu.tick(mc, tick, protocol);
 		if (protocol >= 4) containers.tick(mc, tick);
+		if (protocol >= 4) recipes.tick(mc, tick);
 		// Both 3DS screens dark (idle or set to Off): no map, inventory or waypoints until one lights up.
 		// The feeds mirror what the 3DS holds, so they carry on from where they stopped.
 		boolean dark = (link.input().soft() & PadInput.SOFT_DARK) != 0;

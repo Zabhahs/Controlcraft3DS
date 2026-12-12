@@ -29,6 +29,16 @@ final class FakePad implements AutoCloseable {
 	volatile Container container;
 	private Container pendingContainer;
 	volatile byte[] waypoints;
+	volatile Recipes recipes;
+	volatile int recipePackets;
+
+	/** The last RECIPES packet (type 13): what can be crafted at the open crafting table. */
+	static final class Recipes {
+		int rev;
+		boolean open;
+		String query;
+		int[] items, counts;
+	}
 
 	static final class Slot {
 		int x, y, item, count, damage, flags;
@@ -85,6 +95,23 @@ final class FakePad implements AutoCloseable {
 		ByteBuffer b = ByteBuffer.allocate(14).order(ByteOrder.LITTLE_ENDIAN);
 		b.put(new byte[] {'3', 'D', 'S', 'A'}).put((byte) ++actionSeq).put((byte) 7).put((byte) op).put((byte) 0);
 		b.putShort((short) (c == null ? 0 : c.layout)).putShort((short) s1).putShort((short) s2);
+		for (int i = 0; i < 3; i++) send(b.array());
+	}
+
+	/** Controller crafting: the search typed on the 3DS keyboard (action 9). */
+	void recipeSearch(String text) {
+		byte[] ascii = text.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+		ByteBuffer b = ByteBuffer.allocate(10 + ascii.length).order(ByteOrder.LITTLE_ENDIAN);
+		b.put(new byte[] {'3', 'D', 'S', 'A'}).put((byte) ++actionSeq).put((byte) 9).put((byte) 0).put((byte) ascii.length);
+		b.putShort((short) 0).put(ascii);
+		for (int i = 0; i < 3; i++) send(b.array());
+	}
+
+	/** Controller crafting: A (all = false) or X (all = true) on recipe `index` of the list `rev` (action 10). */
+	void recipeCraft(boolean all, int rev, int index, int item) {
+		ByteBuffer b = ByteBuffer.allocate(14).order(ByteOrder.LITTLE_ENDIAN);
+		b.put(new byte[] {'3', 'D', 'S', 'A'}).put((byte) ++actionSeq).put((byte) 10).put((byte) (all ? 1 : 0)).put((byte) 0);
+		b.putShort((short) rev).putShort((short) index).putShort((short) item);
 		for (int i = 0; i < 3; i++) send(b.array());
 	}
 
@@ -224,6 +251,7 @@ final class FakePad implements AutoCloseable {
 				settingsPackets++;
 			}
 			case 11 -> recordContainer(in);
+			case 13 -> recordRecipes(in);
 			case 12 -> {
 				if (p.length < 1 || p.length != 1 + (p[0] & 0xFF) * 32) throw new IllegalStateException("waypoint packet of " + p.length + " bytes");
 				waypoints = p;
@@ -319,6 +347,27 @@ final class FakePad implements AutoCloseable {
 		if (in.hasRemaining()) throw new IllegalStateException("container packet has " + in.remaining() + " stray bytes");
 		for (Slot s : c.slots) if (s == null) return;
 		container = c;
+	}
+
+	private void recordRecipes(ByteBuffer in) {
+		recipePackets++;
+		Recipes r = new Recipes();
+		r.rev = in.getShort() & 0xFFFF;
+		r.open = (in.get() & 1) != 0;
+		int count = in.get() & 0xFF;
+		byte[] query = new byte[in.get() & 0xFF];
+		if (count > 200 || query.length > 32) throw new IllegalStateException("recipe packet with " + count + " recipes, search of " + query.length);
+		in.get(query);
+		r.query = new String(query, java.nio.charset.StandardCharsets.US_ASCII);
+		r.items = new int[count];
+		r.counts = new int[count];
+		for (int i = 0; i < count; i++) {
+			r.items[i] = in.getShort() & 0xFFFF;
+			r.counts[i] = in.get() & 0xFF;
+			in.get();
+		}
+		if (in.hasRemaining()) throw new IllegalStateException("recipe packet has " + in.remaining() + " stray bytes");
+		recipes = r;
 	}
 
 	static long key(int cx, int cz) {

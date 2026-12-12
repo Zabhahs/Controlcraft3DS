@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+### New
+- **Controller crafting**: at a crafting table the top screen lists what you
+  can craft right now (from your recipe book, with what you carry and what is
+  in the grid). Circle pad or D-pad picks, A crafts one, X crafts as many as
+  you can, B clears the search or, with none, closes the table. The
+  magnifier on the bottom screen opens the 3DS keyboard to search by name.
+  Crafting goes through the vanilla recipe book (place recipe, then take the
+  result), so it works on servers. While the list is shown those buttons
+  drive it instead of Minecraft.
+
+### Changed
+- **Containers fill the bottom screen**: chests, large chests, crafting
+  tables, furnaces and the rest are scaled up to the largest size that fits
+  (slot size worked out from the container: 28 px at a crafting table, 26 at
+  a chest, 20 at a large chest, was 18), the empty band above the inventory
+  is squeezed, and the column beside the panel takes the rest of the width.
+- Throwing a stack from a container is now a drag onto the **Throw** box in
+  that column (the panel no longer leaves room around it to drag into).
+- The crafting grid, the result and the inventory work by touch like any
+  other container (tap = shift-click, drag = move), with an arrow between the
+  grid and the result.
+
+### Protocol
+- Additions within version 4, no version change (older peers ignore them):
+  container flag bit2 (crafting table), RECIPES (type 13), container op 7
+  (close), actions 9 (recipe search) and 10 (craft). See `PROTOCOL.md`.
+
 ## 1.4.0 (mod and 3DS app)
 
 Both halves speak protocol 4; a 1.4.0 mod still works with a 1.3.x app and the
