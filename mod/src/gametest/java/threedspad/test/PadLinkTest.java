@@ -405,17 +405,27 @@ public class PadLinkTest implements FabricClientGameTest {
 		context.waitTicks(20);
 
 		// --- a chest by touch ---
-		world.getServer().runCommand("execute at @p run setblock ~2 ~ ~ minecraft:chest{Items:[{Slot:0b,id:\"minecraft:diamond\",count:5},{Slot:1b,id:\"minecraft:oak_log\",count:3}]}");
-		world.getServer().runCommand("execute at @p run setblock ~2 ~1 ~ minecraft:air");
+		// The random test world can leave the player falling or the chunk still loading after the teleports above:
+		// wait for the player to stand still, place the chest at fixed coordinates, wait until the client has it,
+		// and click it again if the first click was lost.
+		await(() -> context.computeOnClient(mc -> mc.player != null && mc.player.onGround()), 200);
 		context.waitTicks(5);
-		context.runOnClient(mc -> {
-			net.minecraft.core.BlockPos pos = mc.player.blockPosition().east(2);
-			mc.gameMode.useItemOn(mc.player, net.minecraft.world.InteractionHand.MAIN_HAND, new net.minecraft.world.phys.BlockHitResult(
-					net.minecraft.world.phys.Vec3.atCenterOf(pos), net.minecraft.core.Direction.UP, pos, false));
-		});
+		net.minecraft.core.BlockPos chestPos = context.computeOnClient(mc -> mc.player.blockPosition().east(2));
+		String at = chestPos.getX() + " " + chestPos.getY() + " " + chestPos.getZ(), above = chestPos.getX() + " " + (chestPos.getY() + 1) + " " + chestPos.getZ();
+		world.getServer().runCommand("setblock " + at + " minecraft:chest{Items:[{Slot:0b,id:\"minecraft:diamond\",count:5},{Slot:1b,id:\"minecraft:oak_log\",count:3}]}");
+		world.getServer().runCommand("setblock " + above + " minecraft:air");
+		await(() -> context.computeOnClient(mc -> mc.level.getBlockState(chestPos).is(net.minecraft.world.level.block.Blocks.CHEST)), 200);
 		int diamond = BuiltInRegistries.ITEM.getId(Items.DIAMOND), log = BuiltInRegistries.ITEM.getId(Items.OAK_LOG);
-		boolean chest = await(() -> pad.container != null && (pad.container.flags & 3) == 3 && pad.container.slots.length == 63
-				&& pad.container.slots[0].item == diamond, 200);
+		boolean chest = false;
+		for (int attempt = 0; attempt < 4 && !chest; attempt++) {
+			context.runOnClient(mc -> {
+				if (mc.gui.screen() == null) mc.gameMode.useItemOn(mc.player, net.minecraft.world.InteractionHand.MAIN_HAND,
+						new net.minecraft.world.phys.BlockHitResult(net.minecraft.world.phys.Vec3.atCenterOf(chestPos),
+								net.minecraft.core.Direction.UP, chestPos, false));
+			});
+			chest = await(() -> pad.container != null && (pad.container.flags & 3) == 3 && pad.container.slots.length == 63
+					&& pad.container.slots[0].item == diamond, 100);
+		}
 		check("an open chest is mirrored (27 + 36 slots, storage)", chest);
 		if (chest) {
 			FakePad.Container c = pad.container;
