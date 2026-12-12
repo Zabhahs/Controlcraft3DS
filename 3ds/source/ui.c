@@ -416,6 +416,9 @@ static void clear_connection_state(UiState *s)
 	s->nWaypoints = 0;
 	s->mapPress = 0;
 	s->wpWanted = 0;
+	s->mapFlags = 0;                  // the 3DS map's own look until the game says otherwise
+	s->mapZoom8 = UI_MAP_ZOOM_DEF;
+	s->nDots = 0;
 	s->haveHurtSeq = 0;
 	s->nEffects = 0;
 	s->ledFlash = 0;
@@ -961,8 +964,9 @@ int ui_parse_state(UiState *s, const uint8_t *p, int len)
 
 	uint8_t oldFlags = s->flags, oldSel = s->hotbarSel, had = s->haveState;
 	// What the top screen shows of the old state, at the resolution it is drawn
-	// with (map: 2 px per block; coordinates: whole blocks).
-	int32_t oldPx = FLOOR_SHR(s->px16, 3), oldPz = FLOOR_SHR(s->pz16, 3);
+	// with (map: 2 px per block, finer when zoomed in; coordinates: whole blocks).
+	const int res = s->mapZoom8 > UI_MAP_ZOOM_DEF ? 0 : 3;
+	int32_t oldPx = FLOOR_SHR(s->px16, res), oldPz = FLOOR_SHR(s->pz16, res);
 	int16_t oldPy = s->py;
 	uint8_t oldYaw = s->yaw, oldHealth = s->health, oldFood = s->food, oldN = s->nPlayers;
 	static UiPlayer oldPlayers[UI_MAX_PLAYERS];
@@ -991,10 +995,10 @@ int ui_parse_state(UiState *s, const uint8_t *p, int len)
 	// (a STATE can differ in sub-pixel position or sub-step yaw only).
 	int topChanged = !had || oldFlags != s->flags || oldPy != s->py || oldYaw != s->yaw
 		|| oldHealth != s->health || oldFood != s->food || oldN != s->nPlayers
-		|| oldPx != FLOOR_SHR(s->px16, 3) || oldPz != FLOOR_SHR(s->pz16, 3);
+		|| oldPx != FLOOR_SHR(s->px16, res) || oldPz != FLOOR_SHR(s->pz16, res);
 	for (int i = 0; i < n && !topChanged; i++)
-		topChanged = FLOOR_SHR(oldPlayers[i].x16, 3) != FLOOR_SHR(s->players[i].x16, 3)
-			|| FLOOR_SHR(oldPlayers[i].z16, 3) != FLOOR_SHR(s->players[i].z16, 3)
+		topChanged = FLOOR_SHR(oldPlayers[i].x16, res) != FLOOR_SHR(s->players[i].x16, res)
+			|| FLOOR_SHR(oldPlayers[i].z16, res) != FLOOR_SHR(s->players[i].z16, res)
 			|| strcmp(oldPlayers[i].name, s->players[i].name) != 0;
 	if (topChanged) s->dirtyTop = 1;
 	if (!had || oldFlags != s->flags || oldSel != s->hotbarSel) s->dirtyBot = 1;
@@ -1027,11 +1031,12 @@ int ui_parse_chunks(UiState *s, const uint8_t *p, int len)
 		const uint8_t *q = p + 3 + i * 520;
 		int32_t cx = rd32(q), cz = rd32(q + 4);
 		UiChunk *c = chunk_slot(s, cx, cz);
-		if (c->valid && c->cx == cx && c->cz == cz && memcmp(c->col, q + 8, 256) == 0
+		if (c->valid && c->cx == cx && c->cz == cz && !c->rgb && memcmp(c->col, q + 8, 256) == 0
 			&& memcmp(c->hgt, q + 264, 256) == 0) continue;
 		c->cx = cx;
 		c->cz = cz;
 		c->valid = 1;
+		c->rgb = 0;
 		memcpy(c->col, q + 8, 256);
 		memcpy(c->hgt, q + 264, 256);
 		s->dirtyTop = 1;
@@ -1116,6 +1121,9 @@ int ui_packet(UiState *s, const uint8_t *buf, int len)
 	case 10: ok = ui_parse_settings(s, p, n); break;
 	case 11: ok = ui_parse_container(s, p, n); break;
 	case 12: ok = ui_parse_waypoints(s, p, n); break;
+	case 13: ok = ui_parse_chunks_rgb(s, p, n); break;
+	case 14: ok = ui_parse_map_style(s, p, n); break;
+	case 15: ok = ui_parse_radar(s, p, n); break;
 	default: break;
 	}
 	return ok ? buf[4] : 0;
@@ -1463,6 +1471,89 @@ int ui_parse_waypoints(UiState *s, const uint8_t *p, int len)
 		// only the screens that draw the map
 		if (ui_top_is_map(s)) s->dirtyTop = 1;
 		if (ui_bottom_shows_map(s)) s->dirtyBot = 1;
+	}
+	return 1;
+}
+
+// =============================================================================
+// Protocol 5: the map as Xaero's Minimap draws it (3DSM types 13, 14, 15)
+// =============================================================================
+static void map_dirty(UiState *s)
+{
+	if (ui_top_is_map(s)) s->dirtyTop = 1;
+	if (ui_bottom_shows_map(s)) s->dirtyBot = 1;
+}
+
+// Payload: epoch (u16), count (1), then per chunk: X, Z (i32), 256 x RGB565
+// (u16, 0 = nothing), 256 height bytes: 776 bytes each.
+int ui_parse_chunks_rgb(UiState *s, const uint8_t *p, int len)
+{
+	if (len < 3) return 0;
+	int count = p[2];
+	if (count != 1 || len < 3 + count * 776) return 0;
+
+	set_epoch(s, rd16(p));
+	for (int i = 0; i < count; i++) {
+		const uint8_t *q = p + 3 + i * 776;
+		int32_t cx = rd32(q), cz = rd32(q + 4);
+		uint16_t c565[256];
+		for (int k = 0; k < 256; k++) c565[k] = rd16(q + 8 + k * 2);
+		UiChunk *c = chunk_slot(s, cx, cz);
+		if (c->valid && c->cx == cx && c->cz == cz && c->rgb && memcmp(c->c565, c565, sizeof(c565)) == 0
+			&& memcmp(c->hgt, q + 520, 256) == 0) continue;
+		c->cx = cx;
+		c->cz = cz;
+		c->valid = 1;
+		c->rgb = 1;
+		memcpy(c->c565, c565, sizeof(c565));
+		memcpy(c->hgt, q + 520, 256);
+		s->dirtyTop = 1;
+	}
+	return 1;
+}
+
+// Payload: flags (UI_MAP_*), zoom (map pixels per block x 8).
+int ui_parse_map_style(UiState *s, const uint8_t *p, int len)
+{
+	if (len < 2) return 0;
+	uint8_t flags = p[0] & (UI_MAP_XAERO | UI_MAP_ROTATE | UI_MAP_RADAR);
+	uint8_t zoom = p[1] < UI_MAP_ZOOM_DEF ? UI_MAP_ZOOM_DEF : p[1] > UI_MAP_ZOOM_MAX ? UI_MAP_ZOOM_MAX : p[1];
+	if (flags == s->mapFlags && zoom == s->mapZoom8) return 1;
+	if (!(flags & UI_MAP_RADAR)) s->nDots = 0;
+	s->mapFlags = flags;
+	s->mapZoom8 = zoom;
+	map_dirty(s);
+	return 1;
+}
+
+// Payload: count (0-64), then per dot: X*16, Z*16 (i32), R, G, B, flags
+// (bit0 = player), name length (0-16), name (ASCII).
+int ui_parse_radar(UiState *s, const uint8_t *p, int len)
+{
+	if (len < 1) return 0;
+	int n = p[0];
+	if (n > UI_MAX_DOTS) return 0;
+	static UiDot d[UI_MAX_DOTS];
+	memset(d, 0, sizeof(d));
+	int at = 1;
+	for (int i = 0; i < n; i++) {
+		if (len < at + 13) return 0;
+		const uint8_t *q = p + at;
+		int nl = q[12];
+		if (nl > 16 || len < at + 13 + nl) return 0;
+		d[i].x16 = rd32(q);
+		d[i].z16 = rd32(q + 4);
+		d[i].r = q[8];
+		d[i].g = q[9];
+		d[i].b = q[10];
+		d[i].player = q[11] & 1;
+		copy_ascii(d[i].name, q + 13, nl);
+		at += 13 + nl;
+	}
+	if (n != s->nDots || memcmp(d, s->dots, (size_t)n * sizeof(UiDot)) != 0) {
+		memcpy(s->dots, d, sizeof(d));
+		s->nDots = (uint8_t)n;
+		if (s->mapFlags & UI_MAP_RADAR) map_dirty(s);
 	}
 	return 1;
 }
@@ -2101,16 +2192,25 @@ int ui_screen_dark(const UiState *s, int top)
 	return s->set.bottom == UI_SCR_OFF && !s->menuOpen && !s->ctOpen && !s->cmdOpen;
 }
 
-// The bottom-screen map: UI_PANEL_H tall above the button bar, 2 px per block,
-// the player in the middle.
+// The bottom-screen map: UI_PANEL_H tall above the button bar, the player in
+// the middle (2 px per block north up, or turned and zoomed like Xaero's Minimap).
 #define BMAP_H UI_PANEL_H
 
 static void bmap_to_block(const UiState *s, int sx, int sy, int32_t *bx, int32_t *bz)
 {
-	int32_t ppx = FLOOR_SHR(s->px16, 3), ppz = FLOOR_SHR(s->pz16, 3);
-	int32_t wx = ppx - UI_BOT_W / 2 + sx, wz = ppz - BMAP_H / 2 + sy;
-	*bx = FLOOR_SHR(wx, 1);
-	*bz = FLOOR_SHR(wz, 1);
+	if (!(s->mapFlags & UI_MAP_ROTATE) && s->mapZoom8 == UI_MAP_ZOOM_DEF) {
+		int32_t ppx = FLOOR_SHR(s->px16, 3), ppz = FLOOR_SHR(s->pz16, 3);
+		int32_t wx = ppx - UI_BOT_W / 2 + sx, wz = ppz - BMAP_H / 2 + sy;
+		*bx = FLOOR_SHR(wx, 1);
+		*bz = FLOOR_SHR(wz, 1);
+		return;
+	}
+	// The inverse of draw_map's view: screen offset -> blocks.
+	float a = (s->mapFlags & UI_MAP_ROTATE) ? (float)s->yaw * (2.f * PI_F / 256.f) : 0.f;
+	float ca = cosf(a), sa = sinf(a), bpp = 8.f / (float)s->mapZoom8;
+	float dx = (float)sx + 0.5f - (float)(UI_BOT_W / 2), dy = (float)sy + 0.5f - (float)(BMAP_H / 2);
+	*bx = (int32_t)floorf((float)s->px16 / 16.f + (dx * ca - dy * sa) * bpp);
+	*bz = (int32_t)floorf((float)s->pz16 / 16.f + (dx * sa + dy * ca) * bpp);
 }
 
 static int can_make_waypoint(const UiState *s)
@@ -2887,8 +2987,9 @@ static void draw_title_screen(Surf *sf, const UiState *s)
 }
 
 // Marker for something off the map: an arrow on the screen edge pointing at
-// it, labelled with its name and distance. dx, dy = its offset in map pixels.
-static void draw_offmap(Surf *sf, const UiState *s, int64_t dx, int64_t dy, uint32_t col, const char *name)
+// it, labelled with its name and distance. dx, dy = its offset in screen
+// pixels, blocks = its distance.
+static void draw_offmap(Surf *sf, const UiState *s, int64_t dx, int64_t dy, float blocks, uint32_t col, const char *name)
 {
 	const int W = sf->w, H = sf->h, CX = W / 2, CY = H / 2;
 	const float L = 12.f, R = 12.f, T = 24.f, B = 26.f;
@@ -2902,7 +3003,6 @@ static void draw_offmap(Surf *sf, const UiState *s, int64_t dx, int64_t dy, uint
 	int sx = CX + (int)(fx * t), sy = CY + (int)(fy * t);
 	draw_arrow(sf, sx, sy, atan2f(fx, -fy), 6, col, RGB(0x10, 0x10, 0x10));
 
-	float blocks = sqrtf(fx * fx + fy * fy) * 0.5f; // 2 px per block
 	char label[48];
 	if (blocks > 9999999.f) blocks = 9999999.f;
 	snprintf(label, sizeof(label), "%s %dm", name, (int)(blocks + 0.5f));
@@ -2914,11 +3014,104 @@ static void draw_offmap(Surf *sf, const UiState *s, int64_t dx, int64_t dy, uint
 	text(sf, s, tx, ty, label, WHITE, 1, 1);
 }
 
+// How the map lies on a surface: its centre (the player), the turn (Xaero's
+// Minimap not north-locked: the player's heading is up) and the zoom.
+typedef struct {
+	int   cx, cy;
+	int   plain;                    // north up at 2 px per block: whole-pixel maths and the fast terrain path
+	float ca, sa;                   // cos, sin of the turn
+	float k;                        // screen pixels per 1/16 block
+} MapView;
+
+static void map_view(const UiState *s, int w, int h, MapView *v)
+{
+	int turn = (s->mapFlags & UI_MAP_ROTATE) != 0;
+	float a = turn ? (float)s->yaw * (2.f * PI_F / 256.f) : 0.f;
+	v->cx = w / 2;
+	v->cy = h / 2;
+	v->plain = !turn && s->mapZoom8 == UI_MAP_ZOOM_DEF;
+	v->ca = turn ? cosf(a) : 1.f;
+	v->sa = turn ? sinf(a) : 0.f;
+	v->k = (float)s->mapZoom8 / 128.f;
+}
+
+// Where a point (1/16 blocks) is, in screen pixels from the map centre.
+static void map_project(const MapView *v, const UiState *s, int64_t x16, int64_t z16, int64_t *dx, int64_t *dy)
+{
+	if (v->plain) {                 // the fast path's own whole-pixel maths (1/16 blocks >> 3 = pixels) 
+		*dx = (int64_t)FLOOR_SHR(x16, 3) - FLOOR_SHR(s->px16, 3);
+		*dy = (int64_t)FLOOR_SHR(z16, 3) - FLOOR_SHR(s->pz16, 3);
+		return;
+	}
+	float ox = (float)(x16 - s->px16), oz = (float)(z16 - s->pz16);
+	*dx = (int64_t)floorf((ox * v->ca + oz * v->sa) * v->k);
+	*dy = (int64_t)floorf((oz * v->ca - ox * v->sa) * v->k);
+}
+
+static float map_blocks(const UiState *s, int64_t x16, int64_t z16)
+{
+	float ox = (float)(x16 - s->px16), oz = (float)(z16 - s->pz16);
+	return sqrtf(ox * ox + oz * oz) / 16.f;
+}
+
+static inline void put565(uint8_t *d, uint16_t c)
+{
+	unsigned r = c >> 11, g = (c >> 5) & 63, b = c & 31;
+	d[0] = (uint8_t)((r << 3) | (r >> 2));
+	d[1] = (uint8_t)((g << 2) | (g >> 4));
+	d[2] = (uint8_t)((b << 3) | (b >> 2));
+}
+
+// Terrain for a turned or zoomed map: every screen pixel samples the block
+// under its centre, stepping through the world in 1/65536 blocks (one chunk
+// lookup whenever the chunk changes). No stereo depth on this path.
+static void draw_terrain_turned(Surf *sf, const UiState *s, const MapView *v)
+{
+	const int W = sf->w, H = sf->h, ST = sf->stride;
+	const float step = 8.f * 65536.f / (float)s->mapZoom8;      // 1/65536 blocks per screen pixel
+	const int32_t ux = (int32_t)(v->ca * step), uz = (int32_t)(v->sa * step);    // one pixel right
+	const int32_t wx = (int32_t)(-v->sa * step), wz = (int32_t)(v->ca * step);   // one pixel down
+	const int32_t pbx = FLOOR_SHR(s->px16, 4), pbz = FLOOR_SHR(s->pz16, 4);
+	const float ox = 0.5f - (float)v->cx, oy = 0.5f - (float)v->cy;            // pixel (0, 0) from the centre
+	const int32_t rx0 = ((s->px16 & 15) << 12) + (int32_t)((ox * v->ca - oy * v->sa) * step);
+	const int32_t rz0 = ((s->pz16 & 15) << 12) + (int32_t)((ox * v->sa + oy * v->ca) * step);
+	const uint8_t *pal = s->palette;
+	const int usePal = s->havePalette;
+	for (int sy = 0; sy < H; sy++) {
+		int32_t rx = rx0 + sy * wx, rz = rz0 + sy * wz;
+		uint8_t *p = sf->px + sy * ST * 3;
+		int32_t lcx = INT32_MIN, lcz = INT32_MIN;
+		const UiChunk *ch = NULL;
+		for (int sx = 0; sx < W; sx++, rx += ux, rz += uz, p += 3) {
+			int32_t bx = pbx + FLOOR_SHR(rx, 16), bz = pbz + FLOOR_SHR(rz, 16);
+			int32_t cx = FLOOR_SHR(bx, 4), cz = FLOOR_SHR(bz, 4);
+			if (cx != lcx || cz != lcz) {
+				lcx = cx;
+				lcz = cz;
+				ch = chunk_find(s, cx, cz);
+				if (ch && !ch->rgb && !usePal) ch = NULL;
+			}
+			int i = (int)(bz & 15) * 16 + (int)(bx & 15);
+			if (ch && ch->rgb) {
+				if (ch->c565[i]) { put565(p, ch->c565[i]); continue; }
+			} else if (ch && ch->col[i] >= 4) {
+				const uint8_t *q = pal + ch->col[i] * 3;
+				p[0] = q[0]; p[1] = q[1]; p[2] = q[2];
+				continue;
+			}
+			p[0] = p[1] = p[2] = (((bx ^ bz) >> 3) & 1) ? 0x10 : 0x18;   // 8-block checker for unknown terrain
+		}
+	}
+}
+
 // The map fills the surface (the top screen, or the bottom screen above the
-// button bar), north up, 2 px per block, the player in the middle.
+// button bar), the player in the middle: north up at 2 px per block, or as
+// Xaero's Minimap shows it (turned with the player, zoomed).
 static void draw_map(Surf *sf, const UiState *s, int eye, float strength)
 {
 	const int W = sf->w, H = sf->h, ST = sf->stride, CX = W / 2, CY = H / 2;
+	MapView view;
+	map_view(s, W, H, &view);
 	// World position in screen pixels (2 px per block, 1/16 block = 1/8 px).
 	int32_t ppx = FLOOR_SHR(s->px16, 3), ppz = FLOOR_SHR(s->pz16, 3);
 	int32_t x0 = ppx - CX, z0 = ppz - CY;
@@ -2952,7 +3145,8 @@ static void draw_map(Surf *sf, const UiState *s, int eye, float strength)
 	const uint8_t *pal = s->palette;
 	const int usePal = s->havePalette;
 	int32_t prevBz = 0;
-	for (int sy = 0; sy < H; sy++) {
+	if (!view.plain) draw_terrain_turned(sf, s, &view);
+	for (int sy = 0; view.plain && sy < H; sy++) {
 		int32_t bz = FLOOR_SHR(z0 + sy, 1);
 		uint8_t *p = sf->px + sy * ST * 3;
 		if (sy > 0 && bz == prevBz) {
@@ -2970,9 +3164,25 @@ static void draw_map(Surf *sf, const UiState *s, int eye, float strength)
 			int lx = (int)(bx & 15);
 			int run = 16 - lx;
 			if (run > NB - i) run = NB - i;
-			const UiChunk *ch = usePal ? chunk_find(s, FLOOR_SHR(bx, 4), cz) : NULL;
+			const UiChunk *ch = chunk_find(s, FLOOR_SHR(bx, 4), cz);
+			if (ch && !ch->rgb && !usePal) ch = NULL;
 			const uint8_t *src = ch ? &ch->col[lz * 16 + lx] : NULL;
 			const uint8_t *hsrc = ch ? &ch->hgt[lz * 16 + lx] : NULL;
+			if (ch && ch->rgb) {            // Xaero's colours
+				const uint16_t *c5 = &ch->c565[lz * 16 + lx];
+				for (int k = 0; k < run; k++, o += 3) {
+					if (c5[k]) {
+						put565(o, c5[k]);
+						if (stereo) sh[i + k] = lut[hsrc[k]];
+					} else {
+						o[0] = o[1] = o[2] = ((((lx + k) >> 3) ^ zpar) & 1) ? 0x10 : 0x18;
+						if (stereo) sh[i + k] = 0;
+					}
+				}
+				i += run;
+				bx += run;
+				continue;
+			}
 			for (int k = 0; k < run; k++, o += 3) {
 				int col = src ? src[k] : 0;
 				if (col >= 4) {
@@ -3040,7 +3250,8 @@ static void draw_map(Surf *sf, const UiState *s, int eye, float strength)
 	if (s->set.flags & UI_SET_WAYPOINTS) {
 		for (int i = 0; i < s->nWaypoints; i++) {
 			const UiWaypoint *wp = &s->waypoints[i];
-			int64_t dx = (int64_t)wp->x * 2 + 1 - ppx, dy = (int64_t)wp->z * 2 + 1 - ppz;
+			int64_t wx16 = (int64_t)wp->x * 16 + 8, wz16 = (int64_t)wp->z * 16 + 8, dx, dy;
+			map_project(&view, s, wx16, wz16, &dx, &dy);
 			uint32_t col = RGB(wp->r, wp->g, wp->b);
 			if (dx >= -(CX - 6) && dx <= CX - 6 && dy >= -(CY - 6) && dy <= CY - 6) {
 				int sx = CX + (int)dx, sy = CY + (int)dy;
@@ -3060,35 +3271,62 @@ static void draw_map(Surf *sf, const UiState *s, int eye, float strength)
 				if (ty < 2) ty = sy + 8;
 				text(sf, s, tx, ty, label, WHITE, 1, 1);
 			} else {
-				draw_offmap(sf, s, dx, dy, col, wp->name[0] ? wp->name : wp->initials);
+				draw_offmap(sf, s, dx, dy, map_blocks(s, wx16, wz16), col, wp->name[0] ? wp->name : wp->initials);
 			}
 		}
 	}
 
-	// Other players.
-	for (int i = 0; i < s->nPlayers; i++) {
-		const UiPlayer *pl = &s->players[i];
-		int32_t opx = FLOOR_SHR(pl->x16, 3), opz = FLOOR_SHR(pl->z16, 3);
+	// Xaero's radar: its dots in its colours (mobs, items...; players below).
+	const int radar = (s->mapFlags & UI_MAP_RADAR) != 0;
+	if (radar) {
+		for (int i = 0; i < s->nDots; i++) {
+			const UiDot *d = &s->dots[i];
+			if (d->player) continue;
+			int64_t dx, dy;
+			map_project(&view, s, d->x16, d->z16, &dx, &dy);
+			if (dx < -(CX - 4) || dx > CX - 4 || dy < -(CY - 4) || dy > CY - 4) continue;
+			int sx = CX + (int)dx, sy = CY + (int)dy;
+			fill_rect(sf, sx - 3, sy - 2, 6, 4, RGB(0x10, 0x10, 0x10));
+			fill_rect(sf, sx - 2, sy - 3, 4, 6, RGB(0x10, 0x10, 0x10));
+			fill_rect(sf, sx - 2, sy - 2, 4, 4, RGB(d->r, d->g, d->b));
+		}
+	}
+
+	// Other players: from STATE, or with the radar on, the players it shows in its colours.
+	int nOthers = radar ? s->nDots : s->nPlayers;
+	for (int i = 0; i < nOthers; i++) {
+		int32_t x16, z16;
+		const char *name;
+		uint32_t col;
+		if (radar) {
+			const UiDot *d = &s->dots[i];
+			if (!d->player) continue;
+			x16 = d->x16; z16 = d->z16; name = d->name; col = RGB(d->r, d->g, d->b);
+		} else {
+			const UiPlayer *pl = &s->players[i];
+			x16 = pl->x16; z16 = pl->z16; name = pl->name; col = name_colour(pl->name);
+		}
 		// 64-bit: two i32 world positions can be further apart than an int holds
-		int64_t dx = (int64_t)opx - ppx, dy = (int64_t)opz - ppz;
-		uint32_t col = name_colour(pl->name);
+		int64_t dx, dy;
+		map_project(&view, s, x16, z16, &dx, &dy);
 		if (dx >= -(CX - 6) && dx <= CX - 6 && dy >= -(CY - 6) && dy <= CY - 6) {
 			int sx = CX + (int)dx, sy = CY + (int)dy;
 			fill_rect(sf, sx - 4, sy - 4, 8, 8, RGB(0x10, 0x10, 0x10));
 			fill_rect(sf, sx - 3, sy - 3, 6, 6, col);
-			int tw = ui_text_width(s, pl->name, 1);
+			int tw = ui_text_width(s, name, 1);
 			int tx = sx - tw / 2, ty = sy - 15;
 			if (tx < 2) tx = 2;
 			if (tx > W - 3 - tw) tx = W - 3 - tw;
 			if (ty < 2) ty = sy + 7;
-			text(sf, s, tx, ty, pl->name, WHITE, 1, 1);
+			text(sf, s, tx, ty, name, WHITE, 1, 1);
 		} else {
-			draw_offmap(sf, s, dx, dy, col, pl->name);
+			draw_offmap(sf, s, dx, dy, map_blocks(s, x16, z16), col, name);
 		}
 	}
 
-	// The player.
-	draw_arrow(sf, CX, CY, (float)s->yaw * (2.f * PI_F / 256.f), 8, WHITE, RGB(0x18, 0x18, 0x18));
+	// The player: pointing where it faces, or always up on a turned map.
+	draw_arrow(sf, CX, CY, (s->mapFlags & UI_MAP_ROTATE) ? 0.f : (float)s->yaw * (2.f * PI_F / 256.f),
+		8, WHITE, RGB(0x18, 0x18, 0x18));
 
 	// HUD: coordinates and compass letters (optional), hearts and food.
 	if (s->set.flags & UI_SET_COORDS) {
@@ -3096,10 +3334,25 @@ static void draw_map(Surf *sf, const UiState *s, int eye, float strength)
 		snprintf(buf, sizeof(buf), "X: %d  Y: %d  Z: %d", (int)FLOOR_SHR(s->px16, 4), (int)s->py, (int)FLOOR_SHR(s->pz16, 4));
 		text(sf, s, 4, 4, buf, WHITE, 1, 1);
 		const uint32_t cc = RGB(0xE0, 0xE0, 0xE0);
-		text_center(sf, s, CX, 16, "N", cc, 1, 1);   // below the coordinates
-		text_center(sf, s, CX, H - 26, "S", cc, 1, 1);
-		text(sf, s, 4, CY - 4, "W", cc, 1, 1);
-		text(sf, s, W - 4 - ui_text_width(s, "E", 1), CY - 4, "E", cc, 1, 1);
+		if (!(s->mapFlags & UI_MAP_ROTATE)) {
+			text_center(sf, s, CX, 16, "N", cc, 1, 1);   // below the coordinates
+			text_center(sf, s, CX, H - 26, "S", cc, 1, 1);
+			text(sf, s, 4, CY - 4, "W", cc, 1, 1);
+			text(sf, s, W - 4 - ui_text_width(s, "E", 1), CY - 4, "E", cc, 1, 1);
+		} else {
+			// Turned map: each letter on the ellipse inside that margin, towards its direction.
+			static const char *const names[4] = {"N", "E", "S", "W"};
+			static const int8_t dir[4][2] = {{0, -1}, {1, 0}, {0, 1}, {-1, 0}};
+			float rx = (float)(CX - 8), ry = (float)(CY - 16);
+			for (int i = 0; i < 4; i++) {
+				float ex = (float)dir[i][0], ez = (float)dir[i][1];
+				float fx = ex * view.ca + ez * view.sa, fy = ez * view.ca - ex * view.sa;
+				int x = CX + (int)(fx * rx), y = CY - 4 + (int)(fy * ry);
+				if (y < 16) y = 16;
+				if (y > H - 26) y = H - 26;
+				text_center(sf, s, x, y, names[i], cc, 1, 1);
+			}
+		}
 	}
 
 	int hp = s->health > 20 ? 20 : s->health;

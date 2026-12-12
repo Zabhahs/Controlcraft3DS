@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+### New
+- **The 3DS map follows Xaero's Minimap** (optional; needs both halves, protocol 5).
+  The chunks Xaero has drawn arrive in Xaero's own colours, read from its map
+  tiles, so its block colours, biome blending, terrain depth, terrain slopes,
+  lighting (with the time of day), cave mode and the rest of its look settings
+  show on the 3DS as on the PC. The map zooms with Xaero's zoom (including
+  cave zoom and the enlarged map; never further out than the 3DS map's own
+  2 px per block), turns with the player when Xaero is not north-locked, and
+  shows Xaero's radar: the mobs, players and items it shows, in its colours.
+  Waypoints follow its minimap rules (current or all sets, deathpoints,
+  maximum distance, "waypoints on minimap"). Changes in Xaero's settings reach
+  the 3DS within a second or two, without a restart. With Xaero absent, its
+  minimap hidden, its World Map drawing the minimap, or an older 3DS app, the
+  map looks as before.
+
+### Not yet seen on real hardware
+The Xaero map was built against Xaero's Minimap 26.6.3 (from its classes) and
+checked in a host render test of the 3DS drawing code; it has not been run
+with Xaero installed or on a 3DS. A turned or zoomed map has no 3D depth.
+
 ## 1.4.0 (mod and 3DS app)
 
 Both halves speak protocol 4; a 1.4.0 mod still works with a 1.3.x app and the

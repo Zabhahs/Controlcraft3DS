@@ -1,4 +1,8 @@
-# Controlcraft3DS wire protocol (version 4)
+# Controlcraft3DS wire protocol (version 5)
+
+Version 5 adds the map as Xaero's Minimap draws it: chunks in RGB (type 13),
+the map style (type 14) and radar dots (type 15). A version 4 peer gets none
+of them and sees the map exactly as before.
 
 Version 4 adds settings (type 10), containers (type 11), waypoints (type 12),
 the LED fields at the end of STATE, menus of up to 400 items, actions 7 and 8,
@@ -22,7 +26,7 @@ state is resent periodically and missing assets are re-requested.
 | bytes | field |
 | --- | --- |
 | 4 | `3DSH` |
-| 1 | protocol version (4). Absent (4-byte packet) = legacy keyboard/mouse script: input only, no UI data will follow |
+| 1 | protocol version (5). Absent (4-byte packet) = legacy keyboard/mouse script: input only, no UI data will follow |
 | 4 | assets id (u32, never 0): fingerprint of everything the 3DS caches: the resource packs in use and their load order, the font and GUI textures, the language, the game version and the item list. Absent = 0 = unknown |
 | 2 | pair code (u16): the three coloured shapes that identify this game. Symbol i (0-2, left to right) is bits 4i..4i+3, value 0-11 = shape * 4 + colour; colour 0 red, 1 green, 2 blue, 3 yellow; shape 0 circle, 1 square, 2 triangle; the top 4 bits are 0. Absent (9-byte hello) or any symbol above 11 = no code |
 
@@ -189,11 +193,44 @@ waypoints on, LED "all", dim after 30 s, off after 60 s, no commands.
 | 1 + n | title length (0-40) and title, ASCII |
 | count x 9 | each slot: x, y (i16, GUI pixels inside the image, top-left of the 16x16 item), item id (u16, 0 = empty), count, damage bar (0 = none, else 1-255 = fraction left), flags: bit0 = enchanted, bit1 = a player-inventory slot |
 
-**type 12 - WAYPOINTS** (version 4, only with Xaero's Minimap installed and waypoints on; the 32 nearest in the current waypoint set, every second on change and every 10 s)
+**type 12 - WAYPOINTS** (version 4, only with Xaero's Minimap installed and waypoints on; the 32 nearest of those Xaero's minimap shows, chosen by its own settings: the current set or all sets, deathpoints, its maximum distance, none at all with "waypoints on minimap" off; every second on change and every 10 s)
 | bytes | field |
 | --- | --- |
 | 1 | N (0-32) |
 | N x 32 | each: X (i32, blocks), Z (i32), Y (i16), R, G, B, initials (3 bytes ASCII, zero padded), name (16 bytes ASCII, zero padded) |
+
+**type 13 - CHUNKS RGB** (version 5, only with Xaero's Minimap installed: a chunk Xaero's own map writer has a tile for, in the colours Xaero draws it: its block colours, biome blending, terrain depth and slopes, lighting at the current time of day, cave mode... Sent instead of that chunk's type 4 entry, under the same rules)
+| bytes | field |
+| --- | --- |
+| 2 | map epoch (u16), as in type 4 |
+| 1 | count (1) |
+| count x 776 | each: chunk X (i32), chunk Z (i32), 256 x RGB565 (u16; bits 11-15 red, 5-10 green, 0-4 blue; 0 = nothing here), then 256 height bytes as in type 4. Index = z * 16 + x |
+
+A chunk slot holds whichever kind arrived last for it.
+
+**type 14 - MAP STYLE** (version 5; on change and every 5 s)
+| bytes | field |
+| --- | --- |
+| 1 | flags: bit0 = the map follows Xaero's Minimap; bit1 = not north-locked: the map turns so the player's heading (STATE yaw) points up, the player arrow points up and the compass letters move round; bit2 = radar: draw the type 15 dots, and the players among them, instead of the STATE player list |
+| 1 | zoom: map pixels per block x 8 (16-96; 16 = 2 px per block, the default) |
+
+Xaero's zoom z (its effective zoom, with the cave-mode zoom and the enlarged
+map) is sent as 16 z, never below 16: the 3DS chunk cache cannot hold more
+than the default view. Until the first MAP STYLE (and with a version 4 PC)
+the 3DS uses flags 0 and zoom 16: north up, 2 px per block, STATE players.
+A turned or zoomed map has no stereoscopic depth. A press and hold on a
+turned or zoomed bottom-screen map makes the waypoint under the stylus.
+
+**type 15 - RADAR** (version 5, while MAP STYLE bit2 is set; on change and every 500 ms, checked 10 times a second)
+| bytes | field |
+| --- | --- |
+| 1 | N (0-64) |
+| N x ... | each: X * 16 (i32), Z * 16 (i32), R, G, B (Xaero's colour for it), flags (bit0 = player), name length (0-16), name (ASCII; players only) |
+
+The entities Xaero's radar shows (its categories, height limits, entity
+counts, invisibility and server rules already applied), players first, then
+the nearest others. Players are drawn like STATE players (name, and an arrow
+at the edge when off the map); the others as small dots, only when on the map.
 
 ## 3DS -> PC
 
@@ -205,9 +242,9 @@ waypoints on, LED "all", dim after 30 s, off after 60 s, no commands.
 | 2+2 | circle pad x, y (s16, about +-156, up = positive y) |
 | 2+2 | C-stick x, y (s16, about +-146, up = positive y) |
 | 2+2 | touch x, y (u16, 320x240; only meaningful while KEY_TOUCH is set) |
-| 1 | soft buttons held on the touch UI: bit0 = left stick click ("Perspective" by default), bit1 = right stick click ("Swap hands" by default); bit2 = battery saver: the 3DS screens are off, so the PC sends no STATE / CHUNKS / INVENTORY until the bit clears (then it resends everything); bit3 = the system keyboard is open: the 3DS cannot send or receive until it closes, so the PC keeps the link alive without input for up to 120 s; bit4 = the "Drop" touch button is held: after a drop-one action the PC keeps dropping single items from that slot, at 2.5 + 4 ln(1 + t) items a second once it has been held 0.4 s (t = seconds held, at most 20 a second); bit5 (version 4) = both 3DS screens are dark (idle timer, or both set to Off): the PC keeps sending STATE (for the LED), SETTINGS, MENU and CONTAINER (so a menu or chest opening can wake the screens) but no CHUNKS, INVENTORY or WAYPOINTS until the bit clears, then carries on from where it stopped |
+| 1 | soft buttons held on the touch UI: bit0 = left stick click ("Perspective" by default), bit1 = right stick click ("Swap hands" by default); bit2 = battery saver: the 3DS screens are off, so the PC sends no STATE / CHUNKS / INVENTORY until the bit clears (then it resends everything); bit3 = the system keyboard is open: the 3DS cannot send or receive until it closes, so the PC keeps the link alive without input for up to 120 s; bit4 = the "Drop" touch button is held: after a drop-one action the PC keeps dropping single items from that slot, at 2.5 + 4 ln(1 + t) items a second once it has been held 0.4 s (t = seconds held, at most 20 a second); bit5 (version 4) = both 3DS screens are dark (idle timer, or both set to Off): the PC keeps sending STATE (for the LED), SETTINGS, MENU and CONTAINER (so a menu or chest opening can wake the screens) but no CHUNKS (either kind), MAP STYLE, RADAR, INVENTORY or WAYPOINTS until the bit clears, then carries on from where it stopped |
 | 1 | battery: bits 0-2 = level 0-5, bit 7 = charging; 0xFF = unknown. A battery change alone does not trigger a send; it rides on the heartbeat |
-| 1 | protocol version of the 3DS app (4). Absent = 3 |
+| 1 | protocol version of the 3DS app (5). Absent = 3 |
 
 23 bytes. Receivers must accept >= 20 (older forms lack the soft, battery and/or version bytes).
 

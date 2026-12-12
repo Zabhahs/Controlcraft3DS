@@ -273,6 +273,8 @@ public class PadLinkTest implements FabricClientGameTest {
 	private void protocol4Checks(FakePad pad, TestSingleplayerContext world) {
 		// --- settings ---
 		check("settings sent to a version 4 3DS", await(() -> pad.settings != null, 200));
+		check("no protocol 5 map packets for a version 4 3DS",
+				pad.mapStylePackets == 0 && pad.rgbChunkPackets == 0 && pad.radarPackets == 0);
 		if (pad.settings != null) {
 			ByteBuffer set = ByteBuffer.wrap(pad.settings).order(ByteOrder.LITTLE_ENDIAN);
 			report.add("settings: flags " + set.get(0) + " top " + set.get(1) + " bottom " + set.get(2) + " led " + set.get(3)
