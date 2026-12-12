@@ -67,8 +67,9 @@ enum { UI_MODE_ERROR = 0, UI_MODE_WAITING, UI_MODE_LEGACY, UI_MODE_CONNECTED, UI
 // UI_ACT_CONTAINER (protocol 4): a = UI_CT_OP_*, s1 / s2 = container slots.
 // UI_ACT_WAYPOINT (protocol 4): x, z = block position, text = the name.
 enum { UI_ACT_NONE = 0, UI_ACT_SWAP = 1, UI_ACT_SELECT = 2, UI_ACT_DROP = 3, UI_ACT_MENU_TAP = 4, UI_ACT_MENU_TEXT = 5, UI_ACT_CHAT = 6,
-	UI_ACT_CONTAINER = 7, UI_ACT_WAYPOINT = 8 };
-enum { UI_CT_OP_QUICK = 1, UI_CT_OP_MOVE = 2, UI_CT_OP_THROW = 3, UI_CT_OP_TAKE_ALL = 4, UI_CT_OP_STORE_ALL = 5, UI_CT_OP_STORE_MATCHING = 6 };
+	UI_ACT_CONTAINER = 7, UI_ACT_WAYPOINT = 8, UI_ACT_RECIPE_SEARCH = 9, UI_ACT_RECIPE_CRAFT = 10 };
+enum { UI_CT_OP_QUICK = 1, UI_CT_OP_MOVE = 2, UI_CT_OP_THROW = 3, UI_CT_OP_TAKE_ALL = 4, UI_CT_OP_STORE_ALL = 5, UI_CT_OP_STORE_MATCHING = 6,
+	UI_CT_OP_CLOSE = 7 };
 
 // Request kinds (3DSR)
 enum { UI_REQ_FONT = 1, UI_REQ_PALETTE = 2, UI_REQ_ICON = 6, UI_REQ_SKIN = 8, UI_REQ_LOGO = 9 };
@@ -98,9 +99,10 @@ enum {
 // once if it does not have the icon (it is asked again on later polls).
 typedef int (*UiIconLoader)(void *ctx, int id, uint8_t *rgba, char *name32);
 
-// layout: menu actions (4, 5) and container actions (7). item: the menu item
-// (4, 5; up to 399 with protocol 4). s1, s2: container slots (7). x, z: the
-// new waypoint's block position (8).
+// layout: menu actions (4, 5) and container actions (7); the recipe list's
+// rev (10). item: the menu item (4, 5; up to 399 with protocol 4); the
+// recipe's result item (10). s1, s2: container slots (7); s1 = the recipe's
+// index (10). x, z: the new waypoint's block position (8).
 typedef struct { uint8_t type, a, b; uint16_t layout, item, s1, s2; int32_t x, z; } UiAction;
 typedef struct { uint8_t kind; uint16_t arg; } UiRequest;
 
@@ -152,6 +154,7 @@ typedef struct {
 #define UI_CT_STORAGE     0x02      // flags bit1: chest-like, the bulk buttons apply
 #define UI_CT_PLAYER      0x02      // slot flags bit1: a slot of the player's own inventory
 #define UI_CT_BTN_COUNT   3         // Take all, Store all, Store matching
+#define UI_CT_CRAFTING    0x04      // flags bit2: a crafting table; its recipes come as type 16 (controller crafting)
 typedef struct {
 	int16_t  x, y;                  // top-left of the 16x16 item area, GUI pixels from the panel's corner
 	uint16_t id;
@@ -164,6 +167,30 @@ typedef struct {
 	char     title[UI_CT_TITLE + 1];
 	UiCtSlot slots[UI_CT_MAX_SLOTS];
 } UiContainer;
+
+// ---- recipes (3DSM type 16): what can be crafted at the open crafting table ----
+#define UI_RC_MAX         200
+#define UI_RC_QUERY       32        // bytes of search text (action 9)
+#define UI_RC_COLS        10        // the top-screen recipe grid
+#define UI_RC_ROWS        5
+// Key bits as in libctru's hidKeysHeld() (ui.c has no libctru), for ui_recipe_keys().
+#define UI_KEY_A      0x001
+#define UI_KEY_B      0x002
+#define UI_KEY_DRIGHT 0x010
+#define UI_KEY_DLEFT  0x020
+#define UI_KEY_DUP    0x040
+#define UI_KEY_DDOWN  0x080
+#define UI_KEY_X      0x400
+typedef struct {
+	uint16_t id;                    // result item
+	uint8_t  count, flags;          // flags bit0 enchanted
+} UiRecipe;
+typedef struct {
+	uint16_t rev;
+	uint8_t  count;
+	char     query[UI_RC_QUERY + 1];   // the search the PC applied
+	UiRecipe items[UI_RC_MAX];
+} UiRecipes;
 
 // ---- waypoints (3DSM type 12, from Xaero's Minimap) ----
 #define UI_MAX_WAYPOINTS 32
@@ -387,6 +414,23 @@ typedef struct {
 	uint8_t     ctDragging;
 	int8_t      ctBtn;              // bulk button pressed, -1 none
 	int16_t     ctScroll;           // panels taller than the screen scroll
+	// container layout: worked out when a container arrives or the settings change
+	uint8_t     ctSlotPx;           // slot cell size on screen (18 GUI pixels, scaled to fill the screen)
+	int16_t     ctPanelX, ctPanelY, ctPanelW, ctPanelH;   // before scrolling
+	int16_t     ctSideX, ctSideW;   // column beside the panel: bulk buttons or the recipe search (0 wide = none)
+	int16_t     ctPos[UI_CT_MAX_SLOTS][2];               // slot cell top-left, before scrolling
+
+	// controller crafting (3DSM type 16, a crafting table is open)
+	uint8_t     rcHave;             // a recipe list for the open crafting table is held
+	UiRecipes   rc;
+	int16_t     rcSel, rcTop;       // selected recipe, first shown row
+	char        rcQuery[UI_RC_QUERY + 1];   // typed on the 3DS (shown until the PC's list catches up)
+	uint8_t     rcSearchPress;      // the stylus is on the search button
+	uint8_t     rcSearchWanted;     // tapped: main.c opens the keyboard
+	uint32_t    rcKeysWas;          // UI_KEY_* held at the last ui_recipe_keys()
+	int8_t      rcDir;              // direction being held (0 none, 1 right, 2 left, 3 up, 4 down)
+	uint32_t    rcRepeatAt;         // next auto-repeat of that direction
+	uint32_t    rcLastMs;           // last RECIPES packet
 
 	// waypoints (3DSM type 12)
 	uint8_t     nWaypoints;
@@ -560,8 +604,8 @@ void ui_keyboard_done(UiState *s, uint32_t nowMs);
 int  ui_take_chat_request(UiState *s);
 
 // Builds a "3DSA" packet into out (at least UI_ACTION_MAX bytes); returns its
-// length. text/textLen are used by UI_ACT_MENU_TEXT, UI_ACT_CHAT and
-// UI_ACT_WAYPOINT (b = text length). proto = the game's protocol version:
+// length. text/textLen are used by UI_ACT_MENU_TEXT, UI_ACT_CHAT,
+// UI_ACT_WAYPOINT and UI_ACT_RECIPE_SEARCH (b = text length). proto = the game's protocol version:
 // with 4, menu actions carry the high byte of the item index.
 #define UI_ACTION_MAX (11 + UI_CHAT_MAX_TEXT)
 #define UI_WP_MAX_NAME 32
@@ -578,6 +622,25 @@ int  ui_parse_radar(UiState *s, const uint8_t *p, int len);
 void ui_default_settings(UiSettings *set);
 // 1 while a container (chest, furnace...) replaces the inventory on the bottom screen.
 int  ui_container_active(const UiState *s);
+// Controller crafting (crafting table open, from a game that sends recipes).
+int  ui_parse_recipes(UiState *s, const uint8_t *p, int len);
+// 1 while the top screen shows the recipe browser: main.c then hands the
+// D-pad, circle pad, A, B and X to ui_recipe_keys() instead of the PC.
+int  ui_recipes_active(const UiState *s);
+// keys = UI_KEY_* held, (cx, cy) = circle pad. Moves the selection (with
+// auto-repeat); A / X craft one / as many as possible, B clears the search,
+// or closes the crafting table when there is none. *act: an action to send.
+// Returns 1 if the search was cleared (main.c sends UI_ACT_RECIPE_SEARCH with "").
+int  ui_recipe_keys(UiState *s, uint32_t keys, int cx, int cy, UiAction *act);
+// 1 (once) after the search button was tapped: open the keyboard prefilled
+// with *query, then call ui_set_recipe_query() and send UI_ACT_RECIPE_SEARCH
+// with s->rcQuery (the typed text cut down to printable ASCII).
+int  ui_take_search_request(UiState *s, const char **query);
+void ui_set_recipe_query(UiState *s, const char *query);
+// Container mode: the recipe search button (crafting table). 0 if none.
+int  ui_ct_search_rect(const UiState *s, int *x, int *y, int *w, int *h);
+// Container mode: the "Throw" drop target (a stack dragged onto it is thrown).
+int  ui_ct_throw_rect(const UiState *s, int *x, int *y, int *w, int *h);
 // What the screens show right now (connected, in a world, no menu or container
 // in the way): the inventory on the top screen / the map on the bottom one.
 int  ui_top_shows_inventory(const UiState *s);

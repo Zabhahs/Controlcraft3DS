@@ -33,8 +33,9 @@ public final class Link {
 
 	public record Request(int kind, int arg) {}
 	/**
-	 * One tap from the 3DS. layout: menu (4, 5), chat (6) and container (7) actions. item: the menu item (4, 5).
-	 * s1, s2: container slots (7). x, z: a new waypoint's block (8). text: 5, 6 and 8.
+	 * One tap from the 3DS. layout: menu (4, 5), chat (6) and container (7) actions; the recipe list's rev (10).
+	 * item: the menu item (4, 5); the recipe's result (10). s1, s2: container slots (7); s1 = the recipe (10).
+	 * x, z: a new waypoint's block (8). text: 5, 6, 8 and 9.
 	 */
 	public record Action(int action, int a, int b, int layout, int item, int s1, int s2, int x, int z, String text) {
 		public Action(int action, int a, int b, int layout, String text) {
@@ -279,6 +280,17 @@ public final class Link {
 					x = in.getInt(10);
 					z = in.getInt(14);
 					text = new String(buf, 18, n, java.nio.charset.StandardCharsets.UTF_8);
+				} else if (action == 9) {
+					// recipe search typed on the 3DS (controller crafting)
+					int n = buf[7] & 0xFF;
+					if (len < 10 || n > 32 || len < 10 + n) return;
+					text = new String(buf, 10, n, java.nio.charset.StandardCharsets.UTF_8);
+				} else if (action == 10) {
+					// craft a recipe: layout = the recipe list's rev, s1 = its index, item = its result
+					if (len < 14) return;
+					layout = in.getShort(8) & 0xFFFF;
+					s1 = in.getShort(10) & 0xFFFF;
+					item = in.getShort(12) & 0xFFFF;
 				}
 				// Each action is sent three times, possibly interleaved with the copies of another one.
 				long nowMs = now();

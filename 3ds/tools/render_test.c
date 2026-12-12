@@ -860,6 +860,17 @@ static int send_container(int rev, int layout, int flags, int w, int h, const ch
 	return pk_send();
 }
 
+typedef struct { int id, count, flags; } TRc;
+
+static int send_recipes(int rev, int open, const char *query, const TRc *r, int n)
+{
+	pk_begin(16);
+	pk_u16(rev); pk_u8(open); pk_u8(n);
+	pk_u8((int)strlen(query)); pk_bytes(query, (int)strlen(query));
+	for (int i = 0; i < n; i++) { pk_u16(r[i].id); pk_u8(r[i].count); pk_u8(r[i].flags); }
+	return pk_send();
+}
+
 typedef struct { int x, z, y, r, g, b; const char *ini, *name; } TWp;
 
 static int send_waypoints(const TWp *w, int n)
@@ -1065,7 +1076,16 @@ static void test_proto4(void)
 		int sx, sy, s2x, s2y;
 		CHECK(ui_ct_slot_rect(&ui, 0, &sx, &sy));
 		printf("chest slot 0 at %d,%d\n", sx, sy);
-		CHECK(sx == (UI_BOT_W - 66 - 8 - 176) / 2 + 8 - 1 && sy == (UI_BOT_H - 222) / 2 + 18 - 1);
+		// scaled to fill the screen: bigger than the PC's 18 px, the panel at the left edge, the empty
+		// band above the player's inventory squeezed
+		int S = ui.ctSlotPx, s9x, s9y, s54x, s54y, s81x, s81y;
+		ui_ct_slot_rect(&ui, 9, &s9x, &s9y);
+		ui_ct_slot_rect(&ui, 54, &s54x, &s54y);
+		ui_ct_slot_rect(&ui, 81, &s81x, &s81y);
+		printf("large chest: %d px slots, slot 54 at %d,%d, slot 81 at %d,%d\n", S, s54x, s54y, s81x, s81y);
+		CHECK(S >= 20 && sx < 12 && sy < 22 && s9y - sy >= S && s9y - sy <= S + 1);
+		CHECK(s54y - (sy + 5 * (s9y - sy)) < 2 * S);        // the gap is no bigger than a slot now
+		CHECK(s81y + S <= UI_BOT_H && s81y + S >= UI_BOT_H - 12);   // reaches down to the bottom edge
 		a = tap(sx + 9, sy + 9);                          // tap = quick move
 		CHECK(a.type == UI_ACT_CONTAINER && a.a == UI_CT_OP_QUICK && a.s1 == 0 && a.layout == 40);
 		int n = ui_build_action(out, 11, &a, NULL, 0, 4);
@@ -1074,20 +1094,24 @@ static void test_proto4(void)
 		ui_ct_slot_rect(&ui, 5, &s2x, &s2y);              // drag 0 -> 5: move
 		a = ct_drag(sx + 9, sy + 9, s2x + 9, s2y + 9);
 		CHECK(a.type == UI_ACT_CONTAINER && a.a == UI_CT_OP_MOVE && a.s1 == 0 && a.s2 == 5);
-		ui_ct_slot_rect(&ui, 1, &sx, &sy);                // drag 1 off the panel: throw
+		ui_ct_slot_rect(&ui, 1, &sx, &sy);                // drag 1 onto Throw: throw
+		int tx, ty, tw, th;
+		CHECK(ui_ct_throw_rect(&ui, &tx, &ty, &tw, &th) && tx > 200 && ty + th <= UI_BOT_H);
 		ui_touch(&ui, 1, sx + 9, sy + 9, &a);
-		ui_touch(&ui, 1, 10, 120, &a);
+		ui_touch(&ui, 1, tx + tw / 2, ty + th / 2, &a);
 		CHECK(ui.ctDragging == 1);
 		shot("54b_chest_throw");
 		ui_touch(&ui, 0, 0, 0, &a);
 		CHECK(a.type == UI_ACT_CONTAINER && a.a == UI_CT_OP_THROW && a.s1 == 1);
+		a = ct_drag(sx + 9, sy + 9, 1, 1);                // dropped on the screen edge: nothing
+		CHECK(a.type == UI_ACT_NONE);
 		ui_ct_slot_rect(&ui, 2, &sx, &sy);
 		a = tap(sx + 9, sy + 9);                          // an empty slot does nothing
 		CHECK(a.type == UI_ACT_NONE);
 		a = ct_drag(sx + 9, sy + 9, 5, 5);                // nor can it be dragged
 		CHECK(a.type == UI_ACT_NONE);
 		int bx, by, bw, bh;
-		CHECK(ui_ct_button_rect(&ui, 2, &bx, &by, &bw, &bh) && bx > 240);
+		CHECK(ui_ct_button_rect(&ui, 2, &bx, &by, &bw, &bh) && bx > 200);
 		a = tap(bx + 5, by + 5);
 		CHECK(a.type == UI_ACT_CONTAINER && a.a == UI_CT_OP_STORE_MATCHING && a.layout == 40);
 		ui_ct_slot_rect(&ui, 81, &sx, &sy);
@@ -1100,7 +1124,9 @@ static void test_proto4(void)
 	send_settings(UI_SET_LEFT | UI_SET_COORDS, UI_SCR_MAP, UI_SCR_INV, UI_LED_ALL, 30, 60, NULL, 0);
 	{
 		int bx, by, bw, bh;
-		CHECK(ui_ct_button_rect(&ui, 0, &bx, &by, &bw, &bh) && bx == 4);
+		int sx, sy;
+		CHECK(ui_ct_button_rect(&ui, 0, &bx, &by, &bw, &bh) && bx == 2);
+		CHECK(ui_ct_slot_rect(&ui, 0, &sx, &sy) && sx > bx + bw);
 	}
 	shot("54d_chest_left_handed");
 	send_settings(UI_SET_COORDS | UI_SET_WAYPOINTS, UI_SCR_MAP, UI_SCR_INV, UI_LED_ALL, 30, 60, NULL, 0);
@@ -1117,10 +1143,164 @@ static void test_proto4(void)
 		CHECK(send_container(3, 41, 1, 176, 80, "Furnace", furnace, 3, 0, 3) == 11 && ui.ctOpen);
 		int bx, by, bw, bh, sx, sy;
 		CHECK(!ui_ct_button_rect(&ui, 0, &bx, &by, &bw, &bh));
-		CHECK(ui_ct_slot_rect(&ui, 0, &sx, &sy) && sx == (UI_BOT_W - 176) / 2 + 55);
+		int tx, ty, tw, th;
+		CHECK(ui_ct_slot_rect(&ui, 0, &sx, &sy) && ui_ct_throw_rect(&ui, &tx, &ty, &tw, &th) && sx < tx);
+		CHECK(ui.ctSlotPx > 18 && th > 200);              // few slots: big ones; Throw takes the column
 		shot("55_furnace");
 		ui_tick(&ui, t += UI_CT_TIMEOUT_MS + 100);        // the game stopped sending: closed
 		CHECK(!ui.ctOpen);
+	}
+	// ---- a crafting table: filled by touch, crafted with the controller ----
+	{
+		static TCt craft[46];
+		craft[0] = (TCt){124, 35, 0, 0, 0, 0};                            // result
+		for (int i = 0; i < 9; i++) craft[1 + i] = (TCt){30 + (i % 3) * 18, 17 + (i / 3) * 18, 0, 0, 0, 0};
+		for (int i = 0; i < 27; i++) craft[10 + i] = (TCt){8 + (i % 9) * 18, 84 + (i / 9) * 18, 0, 0, 0, 2};
+		for (int i = 0; i < 9; i++) craft[37 + i] = (TCt){8 + i * 18, 142, 0, 0, 0, 2};
+		craft[1].id = 3; craft[1].count = 1;
+		craft[2].id = 3; craft[2].count = 1;
+		craft[0].id = 4; craft[0].count = 4;
+		craft[12].id = 3; craft[12].count = 61;
+		craft[38].id = 801; craft[38].count = 1; craft[38].damage = 120;
+		ui.dirtyTop = 0;
+		CHECK(send_container(7, 43, 1 | UI_CT_CRAFTING, 176, 166, "Crafting", craft, 46, 0, 46) == 11 && ui.ctOpen);
+		CHECK(ui_recipes_active(&ui) && !ui_top_is_map(&ui) && !ui_top_wants_stereo(&ui) && ui.dirtyTop);
+		int S = ui.ctSlotPx, sx, sy, rx, ry, hx, hy, bx, by, bw, bh, tx, ty, tw, th;
+		CHECK(ui_ct_search_rect(&ui, &bx, &by, &bw, &bh) && ui_ct_throw_rect(&ui, &tx, &ty, &tw, &th));
+		CHECK(!ui_ct_button_rect(&ui, 0, &sx, &sy, &tw, &th));     // no bulk buttons
+		ui_ct_throw_rect(&ui, &tx, &ty, &tw, &th);
+		ui_ct_slot_rect(&ui, 1, &sx, &sy);
+		ui_ct_slot_rect(&ui, 0, &rx, &ry);
+		ui_ct_slot_rect(&ui, 45, &hx, &hy);
+		printf("crafting table: %d px slots, grid at %d,%d, result at %d,%d, last hotbar slot ends at %d,%d, search column x %d w %d\n",
+			S, sx, sy, rx, ry, hx + S, hy + S, bx, bw);
+		CHECK(S >= 26 && hx + S <= bx && bx + bw <= UI_BOT_W && hy + S <= UI_BOT_H && hy + S >= UI_BOT_H - 16);
+		CHECK(rx > sx + 3 * S && ry > sy);
+		shot("55g_crafting");
+		// the recipe list arrives: icons for it are asked for
+		static TRc rcs[23];
+		static const int rcIds[] = {3, 4, 1, 2, 300, 301, 801, 802, 900, 1777};
+		for (int i = 0; i < 23; i++) rcs[i] = (TRc){rcIds[i % 10], 1 + (i % 4), i == 5 ? 1 : 0};
+		CHECK(send_recipes(1, 1, "", rcs, 23) == 16 && ui.rcHave && ui.rc.count == 23 && ui.rcSel == 0);
+		{
+			UiRequest rq[UI_MAX_REQ];
+			int asked = 0;
+			for (int k = 0; k < 40 && !asked; k++) {
+				int n = ui_requests(&ui, t + 5000 + (uint32_t)k * 600, rq);
+				for (int i = 0; i < n; i++) if (rq[i].kind == UI_REQ_ICON && rq[i].arg == 1777) asked = 1;
+			}
+			CHECK(asked);
+		}
+		// the controller: buttons held when the table opened do nothing until let go
+		UiAction ra;
+		CHECK(ui_recipe_keys(&ui, UI_KEY_A | UI_KEY_DRIGHT, 0, 0, &ra) == 0 && ra.type == UI_ACT_NONE && ui.rcSel == 0);
+		ui_recipe_keys(&ui, 0, 0, 0, &ra);
+		ui_recipe_keys(&ui, UI_KEY_DRIGHT, 0, 0, &ra);
+		CHECK(ui.rcSel == 1);
+		ui_tick(&ui, t += 100);
+		ui_recipe_keys(&ui, UI_KEY_DRIGHT, 0, 0, &ra);    // held: no repeat yet
+		CHECK(ui.rcSel == 1);
+		ui_tick(&ui, t += 300);
+		ui_recipe_keys(&ui, UI_KEY_DRIGHT, 0, 0, &ra);    // ... now it repeats
+		ui_tick(&ui, t += 100);
+		ui_recipe_keys(&ui, UI_KEY_DRIGHT, 0, 0, &ra);
+		CHECK(ui.rcSel == 3);
+		ui_recipe_keys(&ui, 0, 0, 0, &ra);
+		ui_recipe_keys(&ui, UI_KEY_DDOWN, 0, 0, &ra);
+		CHECK(ui.rcSel == 3 + UI_RC_COLS);
+		ui_recipe_keys(&ui, 0, 0, 0, &ra);
+		ui_recipe_keys(&ui, 0, 0, -150, &ra);              // circle pad down: last row (only 3 there)
+		CHECK(ui.rcSel == 22);
+		ui_recipe_keys(&ui, 0, 0, 0, &ra);
+		ui_recipe_keys(&ui, 0, -150, 0, &ra);              // circle pad left
+		CHECK(ui.rcSel == 21);
+		ui_recipe_keys(&ui, 0, 0, 0, &ra);
+		ui_recipe_keys(&ui, 0, 0, 150, &ra);               // up
+		CHECK(ui.rcSel == 11);
+		ui_recipe_keys(&ui, 0, 0, 0, &ra);
+		shot("55b_crafting_recipes");
+		ui_recipe_keys(&ui, UI_KEY_A, 0, 0, &ra);          // A: craft one
+		CHECK(ra.type == UI_ACT_RECIPE_CRAFT && ra.a == 0 && ra.layout == 1 && ra.s1 == 11 && ra.item == rcs[11].id);
+		{
+			int n = ui_build_action(out, 21, &ra, NULL, 0, 4);
+			const uint8_t want[14] = {'3', 'D', 'S', 'A', 21, 10, 0, 0, 1, 0, 11, 0, (uint8_t)rcs[11].id, (uint8_t)(rcs[11].id >> 8)};
+			CHECK(n == 14 && memcmp(out, want, 14) == 0);
+		}
+		ui_recipe_keys(&ui, UI_KEY_A, 0, 0, &ra);          // still held: once only
+		CHECK(ra.type == UI_ACT_NONE);
+		ui_recipe_keys(&ui, UI_KEY_X, 0, 0, &ra);          // X: as many as possible
+		CHECK(ra.type == UI_ACT_RECIPE_CRAFT && ra.a == 1);
+		ui_recipe_keys(&ui, 0, 0, 0, &ra);
+		// the same search with other results keeps the selected item
+		rcs[0] = rcs[11];
+		rcs[11] = (TRc){2, 1, 0};
+		CHECK(send_recipes(2, 1, "", rcs, 23) == 16 && ui.rcSel == 0);
+		// the magnifier opens the keyboard; the search goes to the PC
+		const char *q = NULL;
+		ui_tick(&ui, t += 100);
+		a = tap(bx + bw / 2, by + bh / 2);
+		CHECK(a.type == UI_ACT_NONE && ui_take_search_request(&ui, &q) && q && q[0] == 0 && !ui_take_search_request(&ui, &q));
+		ui_keyboard_done(&ui, t);
+		ui_touch(&ui, 0, 0, 0, &a);
+		ui_set_recipe_query(&ui, "oak");
+		{
+			UiAction sa = {.type = UI_ACT_RECIPE_SEARCH};
+			int n = ui_build_action(out, 22, &sa, "oak", 3, 4);
+			static const uint8_t want[13] = {'3', 'D', 'S', 'A', 22, 9, 0, 3, 0, 0, 'o', 'a', 'k'};
+			CHECK(n == 13 && memcmp(out, want, 13) == 0);
+		}
+		shot("55c_crafting_searching");
+		static const TRc oak[2] = {{3, 4, 0}, {4, 1, 0}};
+		CHECK(send_recipes(3, 1, "oak", oak, 2) == 16 && ui.rc.count == 2 && ui.rcSel == 0);
+		shot("55d_crafting_search_results");
+		// B clears the search, then closes the table
+		CHECK(ui_recipe_keys(&ui, UI_KEY_B, 0, 0, &ra) == 1 && ra.type == UI_ACT_NONE && ui.rcQuery[0] == 0);
+		ui_recipe_keys(&ui, 0, 0, 0, &ra);
+		CHECK(send_recipes(4, 1, "", rcs, 23) == 16);
+		CHECK(ui_recipe_keys(&ui, UI_KEY_B, 0, 0, &ra) == 0 && ra.type == UI_ACT_CONTAINER && ra.a == UI_CT_OP_CLOSE && ra.layout == 43);
+		ui_recipe_keys(&ui, 0, 0, 0, &ra);
+		// touch: the grid, the result and the inventory work like any container
+		ui_ct_slot_rect(&ui, 1, &sx, &sy);
+		a = tap(sx + S / 2, sy + S / 2);
+		CHECK(a.type == UI_ACT_CONTAINER && a.a == UI_CT_OP_QUICK && a.s1 == 1);
+		ui_ct_slot_rect(&ui, 0, &sx, &sy);
+		a = tap(sx + S / 2, sy + S / 2);
+		CHECK(a.type == UI_ACT_CONTAINER && a.a == UI_CT_OP_QUICK && a.s1 == 0);
+		ui_ct_slot_rect(&ui, 12, &sx, &sy);
+		ui_ct_slot_rect(&ui, 5, &rx, &ry);
+		a = ct_drag(sx + S / 2, sy + S / 2, rx + S / 2, ry + S / 2);
+		CHECK(a.type == UI_ACT_CONTAINER && a.a == UI_CT_OP_MOVE && a.s1 == 12 && a.s2 == 5);
+		ui_touch(&ui, 1, sx + S / 2, sy + S / 2, &a);
+		ui_touch(&ui, 1, tx + tw / 2, ty + th / 2, &a);
+		shot("55e_crafting_drag_to_throw");
+		ui_touch(&ui, 0, 0, 0, &a);
+		CHECK(a.type == UI_ACT_CONTAINER && a.a == UI_CT_OP_THROW && a.s1 == 12);
+		// left-handed: the search column moves to the left
+		send_settings(UI_SET_LEFT | UI_SET_COORDS, UI_SCR_MAP, UI_SCR_INV, UI_LED_ALL, 30, 60, NULL, 0);
+		CHECK(ui_ct_search_rect(&ui, &bx, &by, &bw, &bh) && bx == 2 && ui_ct_slot_rect(&ui, 1, &sx, &sy) && sx > bw);
+		shot("55f_crafting_left_handed");
+		send_settings(UI_SET_COORDS | UI_SET_WAYPOINTS, UI_SCR_MAP, UI_SCR_INV, UI_LED_ALL, 30, 60, NULL, 0);
+		// malformed recipe lists are refused
+		{
+			uint8_t good[1200];
+			send_recipes(9, 1, "ab", rcs, 23);
+			int goodLen = pktLen;
+			memcpy(good, pkt, (size_t)goodLen);
+			for (int cut = 5; cut < goodLen; cut++) CHECK(ui_packet(&ui, good, cut) == 0);
+			good[5 + 3] = 201;                             // too many
+			CHECK(ui_packet(&ui, good, goodLen) == 0);
+			good[5 + 3] = 23; good[5 + 4] = 33;            // search too long
+			CHECK(ui_packet(&ui, good, goodLen) == 0);
+		}
+		// the top screen set to Off still lights for the recipes
+		send_settings(UI_SET_COORDS, UI_SCR_OFF, UI_SCR_INV, UI_LED_ALL, 30, 60, NULL, 0);
+		CHECK(!ui_screen_dark(&ui, 1));
+		send_settings(UI_SET_COORDS | UI_SET_WAYPOINTS, UI_SCR_MAP, UI_SCR_INV, UI_LED_ALL, 30, 60, NULL, 0);
+		// closed: back to the map
+		CHECK(send_recipes(10, 0, "", rcs, 0) == 16 && !ui.rcHave);
+		CHECK(send_container(8, 43, 0, 176, 166, "", craft, 0, 0, 0) == 11 && !ui.ctOpen && !ui_recipes_active(&ui) && ui_top_is_map(&ui));
+		ui_recipe_keys(&ui, UI_KEY_A, 0, 0, &ra);
+		CHECK(ra.type == UI_ACT_NONE);
 	}
 	// malformed containers
 	{

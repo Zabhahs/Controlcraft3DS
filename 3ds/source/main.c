@@ -1076,6 +1076,48 @@ int main(void)
 					keys = hidKeysHeld() & ~(u32)KEY_TOUCH;
 					touching = false;
 				}
+
+				// Crafting table: the magnifier was tapped, search the recipes.
+				const char *rcQuery;
+				if (ui_take_search_request(&ui, &rcQuery)) {
+					bool ok = runKeyboard(&in, rcQuery, "Search recipes", UI_RC_QUERY, typed, sizeof(typed), false, false);
+					now = osGetTime();
+					lastHello = now;
+					lastSend = 0;
+					lastTouch = now;
+					ui_keyboard_done(&ui, now);
+					if (ok) {
+						typed[utf8Fit(typed, UI_RC_QUERY)] = 0;
+						ui_set_recipe_query(&ui, typed);
+						UiAction search = {.type = UI_ACT_RECIPE_SEARCH};
+						queueAction(&search, ui.rcQuery, (int)strlen(ui.rcQuery));
+					}
+					hidScanInput();
+					keys = hidKeysHeld() & ~(u32)KEY_TOUCH;
+					touching = false;
+				}
+			}
+
+			// ---- controller crafting: while a crafting table is open the D-pad,
+			// circle pad, A, B and X drive the recipe browser on the top screen
+			// and do not reach the PC (released keys come back on their next press) ----
+			const u32 craftKeys = KEY_A | KEY_B | KEY_X | KEY_DUP | KEY_DDOWN | KEY_DLEFT | KEY_DRIGHT
+				| KEY_CPAD_UP | KEY_CPAD_DOWN | KEY_CPAD_LEFT | KEY_CPAD_RIGHT;
+			static bool crafting = false;
+			if (mod && ui_recipes_active(&ui)) {
+				UiAction ra;
+				if (ui_recipe_keys(&ui, keys, cpad.dx, cpad.dy, &ra)) {
+					UiAction clear = {.type = UI_ACT_RECIPE_SEARCH};
+					queueAction(&clear, "", 0);
+				}
+				if (ra.type != UI_ACT_NONE) queueAction(&ra, NULL, 0);
+				keys &= ~craftKeys;
+				cpad.dx = cpad.dy = 0;
+				crafting = true;
+			} else if (crafting) {
+				crafting = false;
+				suppressKeys |= keys & craftKeys;   // B that closed the table must not jump
+				keys &= ~suppressKeys;
 			}
 
 			// ---- input: on change + heartbeat ----

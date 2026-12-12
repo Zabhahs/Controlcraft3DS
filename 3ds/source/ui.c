@@ -413,6 +413,10 @@ static void clear_connection_state(UiState *s)
 	s->ctDragging = 0;
 	s->ctBtn = -1;
 	s->ctScroll = 0;
+	s->rcHave = 0;
+	s->rcQuery[0] = 0;
+	s->rcSearchPress = 0;
+	s->rcSearchWanted = 0;
 	s->nWaypoints = 0;
 	s->mapPress = 0;
 	s->wpWanted = 0;
@@ -1080,6 +1084,14 @@ static int icon_wanted(const UiState *s, int id)
 	return 0;
 }
 
+static int recipe_icon_wanted(const UiState *s, int id)
+{
+	if (s->rcHave && ui_recipes_active(s))
+		for (int i = 0; i < s->rc.count; i++)
+			if (s->rc.items[i].id == id) return 1;
+	return 0;
+}
+
 int ui_install_icon(UiState *s, int id, const uint8_t *rgba, const uint8_t *name32)
 {
 	if (id <= 0 || id >= UI_MAX_ICONS) return 0;
@@ -1094,6 +1106,7 @@ int ui_install_icon(UiState *s, int id, const uint8_t *rgba, const uint8_t *name
 	ic->have = 1;
 	ic->tries = 0;
 	if (icon_wanted(s, id)) s->dirtyBot = 1;
+	if (recipe_icon_wanted(s, id)) s->dirtyTop = 1;
 	return 1;
 }
 
@@ -1124,6 +1137,7 @@ int ui_packet(UiState *s, const uint8_t *buf, int len)
 	case 13: ok = ui_parse_chunks_rgb(s, p, n); break;
 	case 14: ok = ui_parse_map_style(s, p, n); break;
 	case 15: ok = ui_parse_radar(s, p, n); break;
+	case 16: ok = ui_parse_recipes(s, p, n); break;
 	default: break;
 	}
 	return ok ? buf[4] : 0;
@@ -1311,6 +1325,8 @@ int ui_parse_menu(UiState *s, const uint8_t *p, int len)
 // Payload: flags, top, bottom, led, dim seconds (u16), off seconds (u16),
 // command count, then per command: label length, label (ASCII), text
 // length, text (UTF-8).
+static void ct_relayout(UiState *s);
+
 int ui_parse_settings(UiState *s, const uint8_t *p, int len)
 {
 	if (len < 9) return 0;
@@ -1342,6 +1358,7 @@ int ui_parse_settings(UiState *s, const uint8_t *p, int len)
 		if (s->touchWas) s->touchDead = 1;   // the controls may have moved under the stylus
 		if (n.nCmds == 0) s->cmdOpen = 0;
 		s->mapPress = 0;
+		if (s->ctOpen) ct_relayout(s);   // left-handed: the column swaps sides
 		s->dirtyTop = s->dirtyBot = 1;
 	}
 	return 1;
@@ -1349,6 +1366,7 @@ int ui_parse_settings(UiState *s, const uint8_t *p, int len)
 
 static void drag_cancel(UiState *s);
 static int ct_max_scroll(const UiState *s);
+static void rc_close(UiState *s);
 
 static void ct_close(UiState *s)
 {
@@ -1362,16 +1380,28 @@ static void ct_close(UiState *s)
 	s->ctDragging = 0;
 	s->ctBtn = -1;
 	s->ctScroll = 0;
+	rc_close(s);
 }
 
 // The assembled rev is complete: show it.
 static void ct_swap(UiState *s)
 {
-	int wasOpen = s->ctOpen;
+	int wasOpen = s->ctOpen, wasCrafting = wasOpen && (s->ct.flags & UI_CT_CRAFTING);
 	uint16_t oldLayout = s->ct.layout;
 	memcpy(&s->ct, &s->ctRx, sizeof(s->ct));
 	s->ctRxActive = 0;
 	s->ctOpen = 1;
+	if (!wasOpen || oldLayout != s->ct.layout) ct_relayout(s);
+	if ((s->ct.flags & UI_CT_CRAFTING) && !wasCrafting) {
+		// controller crafting starts: buttons already held must be let go first
+		s->rcKeysWas = 0xFFFFFFFFu;
+		s->rcDir = -1;
+		s->rcSel = 0;
+		s->rcTop = 0;
+		s->dirtyTop = 1;
+	} else if (!(s->ct.flags & UI_CT_CRAFTING) && wasCrafting) {
+		rc_close(s);
+	}
 	if (!wasOpen || oldLayout != s->ct.layout) {
 		// another container: forget any touch in progress
 		if (!wasOpen) s->wake = 1;
@@ -1379,6 +1409,7 @@ static void ct_swap(UiState *s)
 		s->ctDragging = 0;
 		s->ctBtn = -1;
 		s->ctScroll = 0;
+		s->rcSearchPress = 0;
 		if (s->touchWas) s->touchDead = 1;
 		s->selSlot = -1;
 		s->touchOwner = -1;
@@ -1443,6 +1474,164 @@ int ui_parse_container(UiState *s, const uint8_t *p, int len)
 int ui_container_active(const UiState *s)
 {
 	return s->mode == UI_MODE_CONNECTED && s->ctOpen && !s->menuOpen;
+}
+
+// ---- controller crafting: recipes (type 16) ----
+static void rc_close(UiState *s)
+{
+	if (s->rcHave || s->rcQuery[0]) s->dirtyTop = s->dirtyBot = 1;
+	s->rcHave = 0;
+	s->rcQuery[0] = 0;
+	s->rcSearchPress = 0;
+	s->rcSearchWanted = 0;
+	s->rcSel = 0;
+	s->rcTop = 0;
+}
+
+int ui_recipes_active(const UiState *s)
+{
+	return s->mode == UI_MODE_CONNECTED && s->ctOpen && (s->ct.flags & UI_CT_CRAFTING) && !s->menuOpen && !s->saver;
+}
+
+// Scrolls the top-screen grid so that the selection is on it.
+static void rc_show(UiState *s)
+{
+	int n = s->rcHave ? s->rc.count : 0;
+	if (s->rcSel >= n) s->rcSel = (int16_t)(n - 1);
+	if (s->rcSel < 0) s->rcSel = 0;
+	int row = s->rcSel / UI_RC_COLS, rows = (n + UI_RC_COLS - 1) / UI_RC_COLS;
+	if (row < s->rcTop) s->rcTop = (int16_t)row;
+	if (row >= s->rcTop + UI_RC_ROWS) s->rcTop = (int16_t)(row - UI_RC_ROWS + 1);
+	if (s->rcTop > rows - UI_RC_ROWS) s->rcTop = (int16_t)(rows - UI_RC_ROWS);
+	if (s->rcTop < 0) s->rcTop = 0;
+}
+
+// Payload: 0-1 rev, 2 flags (bit0 a crafting table is open), 3 count (0-200),
+// 4 search length (0-32), the search (ASCII), then count x 4: result item id
+// (u16), result count, flags (bit0 enchanted).
+int ui_parse_recipes(UiState *s, const uint8_t *p, int len)
+{
+	if (len < 5) return 0;
+	int flags = p[2], count = p[3], qlen = p[4];
+	if (count > UI_RC_MAX || qlen > UI_RC_QUERY || len < 5 + qlen + count * 4) return 0;
+	s->rcLastMs = s->nowMs;
+	if (!(flags & 1)) {
+		if (s->rcHave) {
+			s->rcHave = 0;
+			s->dirtyTop = 1;
+		}
+		return 1;
+	}
+	uint16_t rev = rd16(p);
+	if (s->rcHave && rev == s->rc.rev) return 1;    // periodic resend of what is shown
+	char query[UI_RC_QUERY + 1];
+	copy_ascii(query, p + 5, qlen);
+	int newSearch = !s->rcHave || strcmp(query, s->rc.query) != 0;
+	uint16_t selId = s->rcHave && s->rcSel < s->rc.count ? s->rc.items[s->rcSel].id : 0;
+	s->rc.rev = rev;
+	s->rc.count = (uint8_t)count;
+	memcpy(s->rc.query, query, sizeof(query));
+	const uint8_t *q = p + 5 + qlen;
+	for (int i = 0; i < count; i++, q += 4) {
+		s->rc.items[i].id = rd16(q);
+		s->rc.items[i].count = q[2];
+		s->rc.items[i].flags = q[3];
+	}
+	s->rcHave = 1;
+	if (newSearch) {
+		s->rcSel = 0;                               // a new search starts at its best match
+		s->rcTop = 0;
+	} else {
+		// the same search with other results (crafted, picked something up): stay on the same item
+		for (int i = 0; selId && i < count; i++)
+			if (s->rc.items[i].id == selId) { s->rcSel = (int16_t)i; break; }
+	}
+	rc_show(s);
+	s->dirtyTop = 1;
+	return 1;
+}
+
+static void rc_move(UiState *s, int dir)
+{
+	int n = s->rcHave ? s->rc.count : 0, sel = s->rcSel;
+	if (n == 0) return;
+	if (dir == 1 && sel + 1 < n) sel++;
+	else if (dir == 2 && sel > 0) sel--;
+	else if (dir == 3 && sel >= UI_RC_COLS) sel -= UI_RC_COLS;
+	else if (dir == 4 && sel / UI_RC_COLS < (n - 1) / UI_RC_COLS) sel = sel + UI_RC_COLS < n ? sel + UI_RC_COLS : n - 1;
+	if (sel == s->rcSel) return;
+	s->rcSel = (int16_t)sel;
+	rc_show(s);
+	s->dirtyTop = 1;
+}
+
+#define RC_STICK      90      // circle pad travel that counts as a push
+#define RC_REPEAT1_MS 350     // a held direction repeats after this...
+#define RC_REPEAT_MS  90      // ... then this often
+
+int ui_recipe_keys(UiState *s, uint32_t keys, int cx, int cy, UiAction *act)
+{
+	memset(act, 0, sizeof(*act));
+	act->type = UI_ACT_NONE;
+	uint32_t down = keys & ~s->rcKeysWas;
+	s->rcKeysWas = keys;
+	if (!ui_recipes_active(s)) return 0;
+
+	int dir = 0;
+	if ((keys & UI_KEY_DRIGHT) || cx > RC_STICK) dir = 1;
+	else if ((keys & UI_KEY_DLEFT) || cx < -RC_STICK) dir = 2;
+	else if ((keys & UI_KEY_DUP) || cy > RC_STICK) dir = 3;
+	else if ((keys & UI_KEY_DDOWN) || cy < -RC_STICK) dir = 4;
+	if (s->rcDir < 0) {
+		if (dir == 0) s->rcDir = 0;                 // held since before: wait for a release
+	} else if (dir != s->rcDir) {
+		s->rcDir = (int8_t)dir;
+		if (dir) {
+			rc_move(s, dir);
+			s->rcRepeatAt = s->nowMs + RC_REPEAT1_MS;
+		}
+	} else if (dir && (int32_t)(s->nowMs - s->rcRepeatAt) >= 0) {
+		rc_move(s, dir);
+		s->rcRepeatAt = s->nowMs + RC_REPEAT_MS;
+	}
+
+	if ((down & (UI_KEY_A | UI_KEY_X)) && s->rcHave && s->rcSel >= 0 && s->rcSel < s->rc.count) {
+		act->type = UI_ACT_RECIPE_CRAFT;
+		act->a = (down & UI_KEY_A) ? 0 : 1;         // A: one, X: as many as possible
+		act->layout = s->rc.rev;
+		act->s1 = (uint16_t)s->rcSel;
+		act->item = s->rc.items[s->rcSel].id;
+	} else if (down & UI_KEY_B) {
+		if (s->rcQuery[0] || (s->rcHave && s->rc.query[0])) {
+			ui_set_recipe_query(s, "");
+			return 1;
+		}
+		act->type = UI_ACT_CONTAINER;               // nothing to clear: B closes the crafting table
+		act->a = UI_CT_OP_CLOSE;
+		act->layout = s->ct.layout;
+	}
+	return 0;
+}
+
+int ui_take_search_request(UiState *s, const char **query)
+{
+	if (!s->rcSearchWanted) return 0;
+	s->rcSearchWanted = 0;
+	if (!ui_recipes_active(s)) return 0;
+	*query = s->rcQuery;
+	return 1;
+}
+
+void ui_set_recipe_query(UiState *s, const char *query)
+{
+	// printable ASCII only: the PC echoes the search back, and item names are matched in ASCII anyway
+	int n = 0;
+	for (; query && *query && n < UI_RC_QUERY; query++)
+		if ((uint8_t)*query >= 32 && (uint8_t)*query < 127) s->rcQuery[n++] = *query;
+	s->rcQuery[n] = 0;
+	s->rcSel = 0;
+	s->rcTop = 0;
+	s->dirtyTop = s->dirtyBot = 1;
 }
 
 // Payload: count (0-32), then count x 32: x, z (i32), y (i16), R, G, B,
@@ -1633,9 +1822,14 @@ void ui_tick(UiState *s, uint32_t nowMs)
 	if (s->saver || s->mode != UI_MODE_CONNECTED) {
 		s->menuLastMs = nowMs;   // the PC sends no MENU packets in battery saver
 		s->ctLastMs = nowMs;
+		s->rcLastMs = nowMs;
 	} else {
 		if ((s->menuOpen || s->menuRxActive) && (uint32_t)(nowMs - s->menuLastMs) > UI_MENU_TIMEOUT_MS) menu_close(s);
 		if ((s->ctOpen || s->ctRxActive) && (uint32_t)(nowMs - s->ctLastMs) > UI_CT_TIMEOUT_MS) ct_close(s);
+		if (s->rcHave && (uint32_t)(nowMs - s->rcLastMs) > UI_CT_TIMEOUT_MS) {
+			s->rcHave = 0;
+			s->dirtyTop = 1;
+		}
 	}
 	uint8_t help = (uint8_t)ui_help_showing(s);
 	if (help != s->helpShown) {
@@ -1834,6 +2028,14 @@ int ui_requests(UiState *s, uint32_t now, UiRequest out[UI_MAX_REQ])
 	if (s->ctOpen)
 		for (int i = 0; i < s->ct.total; i++)
 			if (!want_icon(s, s->ct.slots[i].id, now, out, &n, &loads)) return n;
+	// ... the recipes on the top screen (the rows shown first)
+	if (s->rcHave && ui_recipes_active(s)) {
+		int first = s->rcTop * UI_RC_COLS;
+		for (int k = 0; k < s->rc.count; k++) {
+			int i = (first + k) % s->rc.count;
+			if (!want_icon(s, s->rc.items[i].id, now, out, &n, &loads)) return n;
+		}
+	}
 	if (s->haveInv)
 		for (int i = 0; i < UI_SLOTS; i++)
 			if (!want_icon(s, s->inv[i].id, now, out, &n, &loads)) return n;
@@ -1901,61 +2103,192 @@ int ui_button_at(const UiState *s, int x, int y)
 }
 
 // ---- container mode geometry ----
-// The panel is drawn at 1x (GUI pixels = 3DS pixels; a double chest is
-// 176 x 222). Chest-like containers get a column of bulk buttons on the right
-// (left when left-handed); the panel is centred in what is left.
-#define CT_BTN_W   66
-#define CT_BTN_H   44
-#define CT_BTN_GAP 8
+// The container fills the bottom screen. Its slots keep the PC's arrangement,
+// but the empty bands between groups of rows (where the PC prints
+// "Inventory") are squeezed to CT_ROW_GAP GUI pixels, and the grid is scaled
+// to the largest size that fits, so the slot size follows from the
+// container's dimensions (a crafting table gets 28-pixel slots, a chest 26,
+// a large chest 20; 18 is the PC's 1x). Beside the panel (on the left when
+// left-handed) a column takes whatever width the panel leaves: the bulk
+// buttons for chest-like containers, the recipe search for a crafting table,
+// and always a "Throw" drop target. The panel stretches over the rest of the
+// screen with the slots centred in it. A container too tall even at
+// CT_MIN_SCALE scrolls.
+#define CT_EDGE         2      // screen edge to panel / column
+#define CT_GAP          4      // panel to column
+#define CT_PAD          5      // panel border to the slots
+#define CT_TITLE_H      14     // title strip at the top of the panel
+#define CT_ROW_GAP      3      // GUI pixels kept between groups of rows
+#define CT_MIN_SCALE    230    // /256: below this (slots under 16 px) the panel scrolls instead
+#define CT_MAX_SCALE    768
+#define CT_BTN_MIN_W    64     // column with the bulk buttons
+#define CT_SIDE_MIN_W   46     // column with the search or just Throw
+#define CT_BTN_GAP      6
+#define CT_SEARCH_H     66
+#define CT_THROW_H      44
 
 static int ct_has_buttons(const UiState *s)
 {
 	return (s->ct.flags & UI_CT_STORAGE) != 0;
 }
 
-static void ct_panel_origin(const UiState *s, int *px, int *py)
+static int ct_has_search(const UiState *s)
 {
-	int areaX = 0, areaW = UI_BOT_W;
-	if (ct_has_buttons(s)) {
-		areaW = UI_BOT_W - CT_BTN_W - 8;
-		if (left_handed(s)) areaX = CT_BTN_W + 8;
+	return (s->ct.flags & UI_CT_CRAFTING) != 0 && !ct_has_buttons(s);
+}
+
+// Works out the scale, the panel, the side column and every slot's place.
+// Called when a container arrives and when the settings change.
+static void ct_relayout(UiState *s)
+{
+	const UiContainer *c = &s->ct;
+	static int16_t gy[UI_CT_MAX_SLOTS];
+	static uint8_t order[UI_CT_MAX_SLOTS];
+	int n = c->total;
+	int gx0 = 0, gx1 = 18, gy0 = 0, gy1 = 18;
+	for (int i = 0; i < n; i++) {
+		int j = i;                                   // insertion sort by y
+		while (j > 0 && c->slots[order[j - 1]].y > c->slots[i].y) {
+			order[j] = order[j - 1];
+			j--;
+		}
+		order[j] = (uint8_t)i;
+		int x = c->slots[i].x - 1;
+		if (i == 0 || x < gx0) gx0 = x;
+		if (i == 0 || x + 18 > gx1) gx1 = x + 18;
 	}
-	int w = s->ct.w, h = s->ct.h;
-	*px = w < areaW ? areaX + (areaW - w) / 2 : areaX;
-	*py = h <= UI_BOT_H ? (UI_BOT_H - h) / 2 : -s->ctScroll;
+	if (n > 0) {
+		// squeeze the empty bands between groups of rows (cells are 18 x 18 from x - 1, y - 1)
+		int shift = 0, bottom = c->slots[order[0]].y - 1;
+		for (int k = 0; k < n; k++) {
+			int i = order[k], top = c->slots[i].y - 1;
+			if (top > bottom + CT_ROW_GAP) shift += top - (bottom + CT_ROW_GAP);
+			gy[i] = (int16_t)(top - shift);
+			if (top + 18 > bottom) bottom = top + 18;
+		}
+		gy0 = gy[order[0]];
+		gy1 = bottom - shift;
+	}
+	int bw = gx1 - gx0, bh = gy1 - gy0;
+	if (bw < 18) bw = 18;
+	if (bh < 18) bh = 18;
+
+	int side = ct_has_buttons(s) ? CT_BTN_MIN_W : CT_SIDE_MIN_W;
+	int areaW = UI_BOT_W - 2 * CT_EDGE - CT_GAP - side;    // the panel's share
+	int availW = areaW - 2 * CT_PAD, availH = UI_BOT_H - 2 * CT_EDGE - CT_TITLE_H - CT_PAD;
+	int scW = availW * 256 / bw, scH = availH * 256 / bh;
+	if (scH < CT_MIN_SCALE) scH = CT_MIN_SCALE;               // too tall: scroll rather than shrink
+	int sc = scW < scH ? scW : scH;
+	if (sc > CT_MAX_SCALE) sc = CT_MAX_SCALE;
+	if (sc < 128) sc = 128;
+	int S = 18 * sc >> 8;
+	int contentW = (((bw - 18) * sc + 128) >> 8) + S;
+	int contentH = (((bh - 18) * sc + 128) >> 8) + S;
+
+	// the panel is as wide as its slots; the column gets the rest
+	int panelW = contentW + 2 * CT_PAD;
+	int sideW = UI_BOT_W - 2 * CT_EDGE - CT_GAP - panelW;
+	if (sideW < side) {
+		sideW = side;
+		panelW = UI_BOT_W - 2 * CT_EDGE - CT_GAP - sideW;
+	}
+	int panelH = CT_TITLE_H + contentH + CT_PAD;
+	int fullH = UI_BOT_H - 2 * CT_EDGE;
+	if (panelH < fullH) panelH = fullH;                          // no dirt above or below
+	int px, sx;
+	if (left_handed(s)) {
+		sx = CT_EDGE;
+		px = CT_EDGE + sideW + CT_GAP;
+	} else {
+		px = CT_EDGE;
+		sx = CT_EDGE + panelW + CT_GAP;
+	}
+	int py = CT_EDGE;
+	int ox = px + (panelW - contentW) / 2;
+	int oy = py + CT_TITLE_H + (panelH - CT_TITLE_H - CT_PAD - contentH) / 2;
+
+	s->ctSlotPx = (uint8_t)S;
+	s->ctPanelX = (int16_t)px;
+	s->ctPanelY = (int16_t)py;
+	s->ctPanelW = (int16_t)panelW;
+	s->ctPanelH = (int16_t)panelH;
+	s->ctSideX = (int16_t)sx;
+	s->ctSideW = (int16_t)sideW;
+	for (int i = 0; i < n; i++) {
+		s->ctPos[i][0] = (int16_t)(ox + (((c->slots[i].x - 1 - gx0) * sc + 128) >> 8));
+		s->ctPos[i][1] = (int16_t)(oy + (((gy[i] - gy0) * sc + 128) >> 8));
+	}
 }
 
 static int ct_max_scroll(const UiState *s)
 {
-	return s->ct.h > UI_BOT_H ? s->ct.h - UI_BOT_H : 0;
+	int h = s->ctPanelH + 2 * CT_EDGE;
+	return h > UI_BOT_H ? h - UI_BOT_H : 0;
 }
 
 int ui_ct_slot_rect(const UiState *s, int slot, int *x, int *y)
 {
 	if (!s->ctOpen || slot < 0 || slot >= s->ct.total) return 0;
-	int px, py;
-	ct_panel_origin(s, &px, &py);
-	*x = px + s->ct.slots[slot].x - 1;
-	*y = py + s->ct.slots[slot].y - 1;
+	*x = s->ctPos[slot][0];
+	*y = s->ctPos[slot][1] - s->ctScroll;
 	return 1;
 }
 
 int ui_ct_button_rect(const UiState *s, int btn, int *x, int *y, int *w, int *h)
 {
 	if (!s->ctOpen || !ct_has_buttons(s) || btn < 0 || btn >= UI_CT_BTN_COUNT) return 0;
-	int total = UI_CT_BTN_COUNT * CT_BTN_H + (UI_CT_BTN_COUNT - 1) * CT_BTN_GAP;
-	*w = CT_BTN_W;
-	*h = CT_BTN_H;
-	*x = left_handed(s) ? 4 : UI_BOT_W - 4 - CT_BTN_W;
-	*y = (UI_BOT_H - total) / 2 + btn * (CT_BTN_H + CT_BTN_GAP);
+	// four rows: the three bulk buttons, then Throw
+	int bh = (UI_BOT_H - 2 * CT_EDGE - 3 * CT_BTN_GAP) / 4;
+	*w = s->ctSideW;
+	*h = bh;
+	*x = s->ctSideX;
+	*y = CT_EDGE + btn * (bh + CT_BTN_GAP);
 	return 1;
+}
+
+int ui_ct_search_rect(const UiState *s, int *x, int *y, int *w, int *h)
+{
+	if (!s->ctOpen || !ct_has_search(s)) return 0;
+	*x = s->ctSideX;
+	*y = CT_EDGE;
+	*w = s->ctSideW;
+	*h = CT_SEARCH_H;
+	return 1;
+}
+
+// The "Throw" drop target: below the bulk buttons, at the foot of the search
+// column, or the whole column for other containers.
+int ui_ct_throw_rect(const UiState *s, int *x, int *y, int *w, int *h)
+{
+	if (!s->ctOpen) return 0;
+	*x = s->ctSideX;
+	*w = s->ctSideW;
+	if (ct_has_buttons(s)) {
+		int bx, by, bw, bh;
+		ui_ct_button_rect(s, UI_CT_BTN_COUNT - 1, &bx, &by, &bw, &bh);
+		*y = by + bh + CT_BTN_GAP;
+		*h = UI_BOT_H - CT_EDGE - *y;
+	} else if (ct_has_search(s)) {
+		*h = CT_THROW_H;
+		*y = UI_BOT_H - CT_EDGE - CT_THROW_H;
+	} else {
+		*y = CT_EDGE;
+		*h = UI_BOT_H - 2 * CT_EDGE;
+	}
+	return 1;
+}
+
+static int in_rect(int x, int y, int rx, int ry, int rw, int rh)
+{
+	return x >= rx && x < rx + rw && y >= ry && y < ry + rh;
 }
 
 static int ct_slot_at(const UiState *s, int x, int y)
 {
+	int S = s->ctSlotPx;
 	for (int i = 0; i < s->ct.total; i++) {
 		int sx, sy;
-		if (ui_ct_slot_rect(s, i, &sx, &sy) && x >= sx && x < sx + 18 && y >= sy && y < sy + 18) return i;
+		if (ui_ct_slot_rect(s, i, &sx, &sy) && in_rect(x, y, sx, sy, S, S)) return i;
 	}
 	return -1;
 }
@@ -1964,16 +2297,21 @@ static int ct_button_at(const UiState *s, int x, int y)
 {
 	for (int i = 0; i < UI_CT_BTN_COUNT; i++) {
 		int bx, by, bw, bh;
-		if (ui_ct_button_rect(s, i, &bx, &by, &bw, &bh) && x >= bx && x < bx + bw && y >= by && y < by + bh) return i;
+		if (ui_ct_button_rect(s, i, &bx, &by, &bw, &bh) && in_rect(x, y, bx, by, bw, bh)) return i;
 	}
 	return -1;
 }
 
-static int ct_in_panel(const UiState *s, int x, int y)
+static int ct_on_search(const UiState *s, int x, int y)
 {
-	int px, py;
-	ct_panel_origin(s, &px, &py);
-	return x >= px && x < px + s->ct.w && y >= py && y < py + s->ct.h;
+	int bx, by, bw, bh;
+	return ui_ct_search_rect(s, &bx, &by, &bw, &bh) && in_rect(x, y, bx, by, bw, bh);
+}
+
+static int ct_on_throw(const UiState *s, int x, int y)
+{
+	int bx, by, bw, bh;
+	return ui_ct_throw_rect(s, &bx, &by, &bw, &bh) && in_rect(x, y, bx, by, bw, bh);
 }
 
 // ---- quick-command list (over the bottom screen) ----
@@ -2177,7 +2515,7 @@ static int in_world(const UiState *s)
 
 int ui_top_shows_inventory(const UiState *s)
 {
-	return in_world(s) && s->set.top == UI_SCR_INV;
+	return in_world(s) && s->set.top == UI_SCR_INV && !ui_recipes_active(s);
 }
 
 int ui_bottom_shows_map(const UiState *s)
@@ -2188,7 +2526,7 @@ int ui_bottom_shows_map(const UiState *s)
 int ui_screen_dark(const UiState *s, int top)
 {
 	if (!in_world(s)) return 0;
-	if (top) return s->set.top == UI_SCR_OFF;
+	if (top) return s->set.top == UI_SCR_OFF && !ui_recipes_active(s);   // the recipe browser lights it
 	return s->set.bottom == UI_SCR_OFF && !s->menuOpen && !s->ctOpen && !s->cmdOpen;
 }
 
@@ -2221,8 +2559,8 @@ static int can_make_waypoint(const UiState *s)
 // Container mode gestures (all act on the container's own slots):
 //   tap a slot                 = quick move (shift-click)
 //   drag a slot onto another   = move the stack there
-//   drag a slot off the panel  = throw it
-//   bulk buttons               = act on touch-down
+//   drag a slot onto "Throw"   = throw it
+//   bulk buttons, search       = act on touch-down
 // A touch outside every slot on a panel taller than the screen scrolls it.
 static void ct_touch(UiState *s, int down, int edge, int x, int y, UiAction *act)
 {
@@ -2235,6 +2573,12 @@ static void ct_touch(UiState *s, int down, int edge, int x, int y, UiAction *act
 			act->type = UI_ACT_CONTAINER;
 			act->a = (uint8_t)(UI_CT_OP_TAKE_ALL + b);
 			act->layout = s->ct.layout;
+			s->dirtyBot = 1;
+			return;
+		}
+		if (ct_on_search(s, x, y)) {
+			s->rcSearchPress = 1;
+			s->rcSearchWanted = 1;          // main.c opens the keyboard
 			s->dirtyBot = 1;
 			return;
 		}
@@ -2276,8 +2620,9 @@ static void ct_touch(UiState *s, int down, int edge, int x, int y, UiAction *act
 	}
 
 	// released (x, y are not meaningful: use the last position)
-	if (s->ctBtn >= 0) {
+	if (s->ctBtn >= 0 || s->rcSearchPress) {
 		s->ctBtn = -1;
+		s->rcSearchPress = 0;
 		s->dirtyBot = 1;
 	}
 	int src = s->ctPress, drag = s->ctDragging == 1;
@@ -2296,7 +2641,7 @@ static void ct_touch(UiState *s, int down, int edge, int x, int y, UiAction *act
 		act->type = UI_ACT_CONTAINER;
 		act->a = UI_CT_OP_MOVE;
 		act->s2 = (uint16_t)target;
-	} else if (!ct_in_panel(s, s->dragX, s->dragY) && ct_button_at(s, s->dragX, s->dragY) < 0) {
+	} else if (ct_on_throw(s, s->dragX, s->dragY)) {
 		act->type = UI_ACT_CONTAINER;
 		act->a = UI_CT_OP_THROW;
 	}
@@ -2328,10 +2673,11 @@ static void cmd_touch(UiState *s, int down, int edge, int x, int y)
 
 static void touch_reset_modes(UiState *s)
 {
-	if (s->ctPress >= 0 || s->ctDragging || s->ctBtn >= 0 || s->mapPress || s->cmdPress >= 0) s->dirtyBot = 1;
+	if (s->ctPress >= 0 || s->ctDragging || s->ctBtn >= 0 || s->rcSearchPress || s->mapPress || s->cmdPress >= 0) s->dirtyBot = 1;
 	s->ctPress = -1;
 	s->ctDragging = 0;
 	s->ctBtn = -1;
+	s->rcSearchPress = 0;
 	s->mapPress = 0;
 	s->cmdPress = -1;
 }
@@ -3542,7 +3888,7 @@ int ui_title_showing(const UiState *s)
 
 int ui_top_is_map(const UiState *s)
 {
-	return in_world(s) && s->set.top == UI_SCR_MAP;
+	return in_world(s) && s->set.top == UI_SCR_MAP && !ui_recipes_active(s);
 }
 
 int ui_top_wants_stereo(const UiState *s)
@@ -3552,6 +3898,7 @@ int ui_top_wants_stereo(const UiState *s)
 }
 
 static void draw_inventory(Surf *sf, const UiState *s);
+static void draw_recipes_top(Surf *sf, const UiState *s);
 
 // The inventory on the top screen (settings: top = Inventory): look only,
 // centred, the same 320 x 202 panel as on the bottom screen.
@@ -3616,7 +3963,9 @@ void ui_draw_top_eye(const UiState *s, uint8_t *rgb, int eye, float strength)
 		text_center(sf, s, cx, 212, "Hold START + SELECT to exit", grey, 1, 1);
 		break;
 	default:
-		if (in_world(s)) {
+		if (in_world(s) && ui_recipes_active(s)) {
+			draw_recipes_top(sf, s);        // a crafting table: the recipe browser, whatever the setting
+		} else if (in_world(s)) {
 			if (s->set.top == UI_SCR_MAP) draw_map(sf, s, eye, strength);
 			else if (s->set.top == UI_SCR_INV) draw_top_inventory(sf, s);
 			else fill_rect(sf, 0, 0, sf->w, sf->h, BLACK);   // Off: the backlight is off too
@@ -3844,55 +4193,67 @@ static void draw_inventory(Surf *sf, const UiState *s)
 	}
 }
 
-// ---- container mode (1x: GUI pixels = 3DS pixels) ----
-// One stack at 1x. (x, y) = top-left of its 16x16 area.
-static void draw_item_small(Surf *sf, const UiState *s, const UiCtSlot *sl, int x, int y)
+// ---- container mode (scaled to fill the screen, see ct_relayout) ----
+// One stack, its 16x16 icon scaled to `size` pixels (nearest neighbour).
+// (x, y) = top-left of the item area.
+static void draw_item_sized(Surf *sf, const UiState *s, uint16_t id, int count, int damage, int flags, int x, int y, int size)
 {
-	const UiIcon *ic = sl->id < UI_MAX_ICONS ? s->icons[sl->id] : NULL;
+	const UiIcon *ic = id < UI_MAX_ICONS ? s->icons[id] : NULL;
+	if (size < 8) size = 8;
 	if (ic && ic->have) {
-		for (int iy = 0; iy < 16; iy++) {
-			for (int ix = 0; ix < 16; ix++) {
+		for (int dy = 0; dy < size; dy++) {
+			int iy = dy * 16 / size;
+			for (int dx = 0; dx < size; dx++) {
+				int ix = dx * 16 / size;
 				const uint8_t *q = &ic->rgba[(iy * 16 + ix) * 4];
 				if (q[3] < 128) continue;
 				int r = q[0], g = q[1], b = q[2];
-				if (sl->flags & 1) {
+				if (flags & 1) {
 					int a = ((ix + iy) % 6) < 2 ? 120 : 40;
 					r = (r * (255 - a) + 0xB0 * a) / 255;
 					g = (g * (255 - a) + 0x50 * a) / 255;
 					b = (b * (255 - a) + 0xFF * a) / 255;
 				}
-				px_set(sf, x + ix, y + iy, RGB(r, g, b));
+				px_set(sf, x + dx, y + dy, RGB(r, g, b));
 			}
 		}
 	} else {
-		fill_rect(sf, x + 3, y + 3, 10, 10, RGB(0x55, 0x55, 0x55));
-		fill_rect(sf, x + 4, y + 4, 8, 8, RGB(0x7A, 0x7A, 0x7A));
+		int m = size * 3 / 16, in = size - 2 * m;
+		fill_rect(sf, x + m, y + m, in, in, RGB(0x55, 0x55, 0x55));
+		fill_rect(sf, x + m + 1, y + m + 1, in - 2, in - 2, RGB(0x7A, 0x7A, 0x7A));
 	}
-	if (sl->damage) {
-		int bw = (sl->damage * 13 + 127) / 255;
+	if (damage) {
+		int full = size * 13 / 16, bw = (damage * full + 127) / 255;
 		if (bw < 1) bw = 1;
-		fill_rect(sf, x + 2, y + 13, 13, 2, BLACK);
-		fill_rect(sf, x + 2, y + 13, bw, 1, hsv(sl->damage * 120 / 255, 255, 255));
+		int bh = size >= 24 ? 3 : 2;
+		fill_rect(sf, x + size / 8, y + size - bh - 1, full, bh, BLACK);
+		fill_rect(sf, x + size / 8, y + size - bh - 1, bw, bh - 1, hsv(damage * 120 / 255, 255, 255));
 	}
-	if (sl->count != 1) {
+	if (count != 1) {
 		char num[8];
-		snprintf(num, sizeof(num), "%d", (int)sl->count);
-		int tw = ui_text_width(s, num, 1);
-		text(sf, s, x + 17 - tw, y + 9, num, WHITE, 1, 1);
+		snprintf(num, sizeof(num), "%d", count);
+		int sc = size >= 30 ? 2 : 1, tw = ui_text_width(s, num, sc);
+		text(sf, s, x + size + 1 - tw, y + size - 8 * sc + 1, num, WHITE, 1, sc);
 	}
 }
 
-static void draw_ct_slot_bg(Surf *sf, const UiState *s, int x, int y)
+static void draw_ct_item(Surf *sf, const UiState *s, const UiCtSlot *sl, int x, int y, int size)
+{
+	draw_item_sized(sf, s, sl->id, sl->count, sl->damage, sl->flags, x, y, size);
+}
+
+// A slot cell of n x n pixels.
+static void draw_ct_slot_bg(Surf *sf, const UiState *s, int x, int y, int n)
 {
 	if (skin_has(s, UI_SK_SLOT)) {
-		nine_slice(sf, s, UI_SK_SLOT, x, y, 18, 18, 1, SKIN_TEST);
+		nine_slice(sf, s, UI_SK_SLOT, x, y, n, n, 1, SKIN_TEST);
 		return;
 	}
-	fill_rect(sf, x, y, 18, 18, RGB(0x8B, 0x8B, 0x8B));
-	fill_rect(sf, x, y, 17, 1, RGB(0x37, 0x37, 0x37));
-	fill_rect(sf, x, y, 1, 17, RGB(0x37, 0x37, 0x37));
-	fill_rect(sf, x + 1, y + 17, 17, 1, WHITE);
-	fill_rect(sf, x + 17, y + 1, 1, 17, WHITE);
+	fill_rect(sf, x, y, n, n, RGB(0x8B, 0x8B, 0x8B));
+	fill_rect(sf, x, y, n - 1, 1, RGB(0x37, 0x37, 0x37));
+	fill_rect(sf, x, y, 1, n - 1, RGB(0x37, 0x37, 0x37));
+	fill_rect(sf, x + 1, y + n - 1, n - 1, 1, WHITE);
+	fill_rect(sf, x + n - 1, y + 1, 1, n - 1, WHITE);
 }
 
 static const char *item_name(const UiState *s, uint16_t id, char *fallback, size_t cap)
@@ -3903,62 +4264,202 @@ static const char *item_name(const UiState *s, uint16_t id, char *fallback, size
 	return fallback;
 }
 
+// Filled disc / ring helper for the magnifying glass.
+static void draw_ring(Surf *sf, int cx, int cy, int r0, int r1, uint32_t c)
+{
+	for (int y = -r1; y <= r1; y++)
+		for (int x = -r1; x <= r1; x++) {
+			int d = x * x + y * y;
+			if (d <= r1 * r1 && d >= r0 * r0) px_set(sf, cx + x, cy + y, c);
+		}
+}
+
+// A magnifying glass about `size` pixels across, centred on (cx, cy).
+static void draw_magnifier(Surf *sf, int cx, int cy, int size, uint32_t c, uint32_t glass)
+{
+	int r = size * 5 / 16, t = size / 8 > 2 ? size / 8 : 2;
+	int gx = cx - size / 8, gy = cy - size / 8;   // the lens sits up and left, the handle runs down-right
+	draw_ring(sf, gx, gy, 0, r - t, glass);
+	draw_ring(sf, gx, gy, r - t, r, c);
+	int len = size / 2 - 1;
+	for (int i = r - 1; i < r + len; i++) {
+		int p = i * 181 / 256;                     // along the 45-degree diagonal
+		fill_rect(sf, gx + p - t / 2, gy + p - t / 2, t + 1, t + 1, c);
+	}
+}
+
+// The crafting arrow between the 3x3 grid and the result (slot 0).
+static void draw_craft_arrow(Surf *sf, const UiState *s)
+{
+	const UiContainer *c = &s->ct;
+	if (c->total < 10) return;
+	int S = s->ctSlotPx, gridRight = -10000, rx = 0, ry = 0, x = 0, y = 0;
+	for (int i = 1; i <= 9; i++)
+		if (ui_ct_slot_rect(s, i, &x, &y) && x + S > gridRight) gridRight = x + S;
+	ui_ct_slot_rect(s, 0, &rx, &ry);
+	int w = rx - gridRight, cy = ry + S / 2;
+	if (w < 12) return;
+	int x0 = gridRight + w / 5, x1 = rx - w / 5, head = (x1 - x0) / 3, t = S / 9 > 1 ? S / 9 : 1;
+	const uint32_t col = RGB(0x8B, 0x8B, 0x8B);
+	fill_rect(sf, x0, cy - t, x1 - head - x0, 2 * t + 1, col);
+	for (int i = 0; i <= head; i++) {
+		int hh = head - i;
+		fill_rect(sf, x1 - head + i, cy - hh, 1, 2 * hh + 1, col);
+	}
+}
+
 static void draw_container(Surf *sf, const UiState *s)
 {
 	const UiContainer *c = &s->ct;
-	int px, py;
-	ct_panel_origin(s, &px, &py);
-	if (skin_has(s, UI_SK_PANEL)) nine_slice(sf, s, UI_SK_PANEL, px, py, c->w, c->h, 1, SKIN_TEST);
-	else draw_panel(sf, px, py, c->w, c->h);
-	text(sf, s, px + 8, py + 6, c->title, RGB(0x40, 0x40, 0x40), 0, 1);
+	int S = s->ctSlotPx, px = s->ctPanelX, py = s->ctPanelY - s->ctScroll;
+	if (skin_has(s, UI_SK_PANEL)) nine_slice(sf, s, UI_SK_PANEL, px, py, s->ctPanelW, s->ctPanelH, 1, SKIN_TEST);
+	else draw_panel(sf, px, py, s->ctPanelW, s->ctPanelH);
+	text(sf, s, px + 7, py + 4, c->title, RGB(0x40, 0x40, 0x40), 0, 1);
+	if (c->flags & UI_CT_CRAFTING) draw_craft_arrow(sf, s);
 
 	int drag = s->ctDragging == 1 && s->ctPress >= 0 && s->ctPress < c->total && c->slots[s->ctPress].id != 0;
 	int target = drag ? ct_slot_at(s, s->dragX, s->dragY) : -1;
 	for (int i = 0; i < c->total; i++) {
-		int x, y;
+		int x = 0, y = 0;
 		ui_ct_slot_rect(s, i, &x, &y);
-		draw_ct_slot_bg(sf, s, x, y);
+		draw_ct_slot_bg(sf, s, x, y, S);
 		const UiCtSlot *sl = &c->slots[i];
 		if (drag && i == s->ctPress) {
-			blend_rect(sf, x + 1, y + 1, 16, 16, BLACK, 70);   // its item is in the air
+			blend_rect(sf, x + 1, y + 1, S - 2, S - 2, BLACK, 70);   // its item is in the air
 			continue;
 		}
-		if (sl->id) draw_item_small(sf, s, sl, x + 1, y + 1);
-		if (i == s->ctPress && !drag) blend_rect(sf, x + 1, y + 1, 16, 16, WHITE, 110);
-		if (i == target && target != s->ctPress) frame_rect(sf, x, y, 18, 18, 1, WHITE);
+		if (sl->id) draw_ct_item(sf, s, sl, x + 1, y + 1, S - 2);
+		if (i == s->ctPress && !drag) blend_rect(sf, x + 1, y + 1, S - 2, S - 2, WHITE, 110);
+		if (i == target && target != s->ctPress) frame_rect(sf, x, y, S, S, 1, WHITE);
 	}
 
+	// the column beside the panel
 	static const char *const labels[UI_CT_BTN_COUNT] = {"Take all", "Store all", "Store same"};
 	for (int i = 0; i < UI_CT_BTN_COUNT; i++) {
 		int x, y, w, h;
 		if (ui_ct_button_rect(s, i, &x, &y, &w, &h)) draw_button(sf, s, x, y, w, h, labels[i], s->ctBtn == i);
 	}
+	int x = 0, y = 0, w = 0, h = 0;
+	if (ui_ct_search_rect(s, &x, &y, &w, &h)) {
+		draw_button(sf, s, x, y, w, h, "", s->rcSearchPress ? 1 : 0);
+		int size = (w < h - 14 ? w : h - 14) - 10;
+		draw_magnifier(sf, x + w / 2, y + 4 + size / 2 + 2, size, s->rcSearchPress ? RGB(0xFF, 0xFF, 0xA0) : WHITE, RGB(0x9F, 0xC8, 0xE8));
+		text_center(sf, s, x + w / 2, y + h - 13, "Search", s->rcSearchPress ? RGB(0xFF, 0xFF, 0xA0) : WHITE, 1, 1);
+		// what is searched for, and the controls, between the button and Throw
+		int ty = y + h + 6;
+		Surf col = *sf;
+		set_clip(&col, x, 0, x + w, UI_BOT_H);
+		int limit = UI_BOT_H - CT_EDGE - CT_THROW_H - 10;
+		if (s->rcQuery[0]) {
+			int qw = ui_text_width(s, s->rcQuery, 1);
+			text(&col, s, qw <= w - 4 ? x + (w - qw) / 2 : x + 2, ty, s->rcQuery, RGB(0xFF, 0xFF, 0x55), 1, 1);
+			ty += 16;
+		}
+		const char *const hints[] = {"D-pad", "picks", "A craft", "X all", s->rcQuery[0] ? "B clear" : "B close"};
+		for (int i = 0; i < (int)(sizeof(hints) / sizeof(hints[0])) && ty + 8 <= limit; i++, ty += 11)
+			text_center(&col, s, x + w / 2, ty, hints[i], RGB(0xD0, 0xD0, 0xD0), 1, 1);
+	}
+	if (ui_ct_throw_rect(s, &x, &y, &w, &h)) {
+		int over = drag && target < 0 && ct_on_throw(s, s->dragX, s->dragY);
+		draw_button(sf, s, x, y, w, h, "Throw", over ? 1 : drag ? 0 : 2);
+	}
 
 	if (s->ctScroll > 0 || ct_max_scroll(s) > s->ctScroll) {
-		// scroll position, on the edge away from the buttons
-		int max = ct_max_scroll(s), barH = UI_BOT_H * UI_BOT_H / c->h;
-		int bx = left_handed(s) ? UI_BOT_W - 4 : 1, by = max ? (UI_BOT_H - barH) * s->ctScroll / max : 0;
+		// scroll position, on the panel's outer edge
+		int max = ct_max_scroll(s), total = s->ctPanelH + 2 * CT_EDGE, barH = UI_BOT_H * UI_BOT_H / total;
+		int bx = left_handed(s) ? UI_BOT_W - 3 : 0, by = max ? (UI_BOT_H - barH) * s->ctScroll / max : 0;
 		fill_rect(sf, bx, 0, 3, UI_BOT_H, RGB(0x20, 0x20, 0x20));
 		fill_rect(sf, bx, by, 3, barH, RGB(0xC0, 0xC0, 0xC0));
 	}
 
 	if (drag) {
-		int ix = s->dragX - 8, iy = s->dragY - 8;
-		if (target < 0 && !ct_in_panel(s, s->dragX, s->dragY) && ct_button_at(s, s->dragX, s->dragY) < 0) {
-			const char *t = "Throw";
-			int tw = ui_text_width(s, t, 1), tx = s->dragX - tw / 2;
-			if (tx < 2) tx = 2;
-			if (tx > UI_BOT_W - 2 - tw) tx = UI_BOT_W - 2 - tw;
-			text(sf, s, tx, iy < 14 ? iy + 20 : iy - 12, t, RGB(0xFF, 0x80, 0x80), 1, 1);
-		}
-		blend_rect(sf, ix + 2, iy + 2, 16, 16, BLACK, 70);
-		draw_item_small(sf, s, &c->slots[s->ctPress], ix, iy);
+		int n = S - 2, ix = s->dragX - n / 2, iy = s->dragY - n / 2;
+		blend_rect(sf, ix + 2, iy + 2, n, n, BLACK, 70);
+		draw_ct_item(sf, s, &c->slots[s->ctPress], ix, iy, n);
 	} else if (s->ctPress >= 0 && s->ctPress < c->total && c->slots[s->ctPress].id) {
-		int x, y;
 		char fb[24];
 		ui_ct_slot_rect(s, s->ctPress, &x, &y);
-		draw_tooltip(sf, s, x - (UI_SLOT - 18) / 2, y, item_name(s, c->slots[s->ctPress].id, fb, sizeof(fb)));
+		draw_tooltip(sf, s, x - (UI_SLOT - S) / 2, y, item_name(s, c->slots[s->ctPress].id, fb, sizeof(fb)));
 	}
+}
+
+// ---- controller crafting: the recipe browser on the top screen ----
+#define RC_CELL 38
+#define RC_GRID_X ((UI_TOP_W - UI_RC_COLS * RC_CELL) / 2)
+#define RC_GRID_Y 28
+
+static void draw_recipes_top(Surf *sf, const UiState *s)
+{
+	const uint32_t grey = RGB(0xA0, 0xA0, 0xA0), yellow = RGB(0xFF, 0xFF, 0x55);
+	draw_dirt(sf, s, 0, 0, sf->w, sf->h, 0);
+	blend_rect(sf, 0, 0, sf->w, sf->h, BLACK, 90);
+
+	// header: title, then the search box
+	text(sf, s, RC_GRID_X, 9, "Crafting", WHITE, 1, 1);
+	int bx = RC_GRID_X + 70, bw = UI_TOP_W - 34 - bx, by = 4, bh = 18;   // (the battery sits top right)
+	fill_rect(sf, bx, by, bw, bh, RGB(0xA0, 0xA0, 0xA0));
+	fill_rect(sf, bx + 1, by + 1, bw - 2, bh - 2, BLACK);
+	draw_magnifier(sf, bx + 10, by + 9, 14, grey, BLACK);
+	char line[64];
+	const char *q = s->rcQuery;
+	if (q[0]) {
+		Surf box = *sf;
+		set_clip(&box, bx + 20, by, bx + bw - 4, by + bh);
+		text(&box, s, bx + 22, by + 5, q, WHITE, 0, 1);
+	} else {
+		text(sf, s, bx + 22, by + 5, "Tap the magnifier below to search", RGB(0x70, 0x70, 0x70), 0, 1);
+	}
+	int pending = s->rcHave && strcmp(s->rc.query, s->rcQuery) != 0;   // the PC has not filtered yet
+
+	int n = s->rcHave && !pending ? s->rc.count : 0;
+	for (int r = 0; r < UI_RC_ROWS; r++) {
+		for (int c = 0; c < UI_RC_COLS; c++) {
+			int i = (s->rcTop + r) * UI_RC_COLS + c;
+			int x = RC_GRID_X + c * RC_CELL, y = RC_GRID_Y + r * RC_CELL;
+			draw_slot_bg(sf, s, x + 2, y + 2);
+			if (i >= n) continue;
+			const UiRecipe *e = &s->rc.items[i];
+			UiSlot sl = {e->id, e->count, 0, e->flags};
+			draw_item(sf, s, &sl, x + 3, y + 3);
+		}
+	}
+	if (n > 0) {
+		int sel = s->rcSel - s->rcTop * UI_RC_COLS;
+		if (sel >= 0 && sel < UI_RC_ROWS * UI_RC_COLS) {
+			int x = RC_GRID_X + (sel % UI_RC_COLS) * RC_CELL, y = RC_GRID_Y + (sel / UI_RC_COLS) * RC_CELL;
+			frame_rect(sf, x, y, RC_CELL, RC_CELL, 2, yellow);
+			frame_rect(sf, x + 2, y + 2, RC_CELL - 4, RC_CELL - 4, 1, BLACK);
+		}
+		int rows = (n + UI_RC_COLS - 1) / UI_RC_COLS;
+		if (rows > UI_RC_ROWS) {
+			// scroll position at the right edge
+			int h = UI_RC_ROWS * RC_CELL, barH = h * UI_RC_ROWS / rows, top = h * s->rcTop / rows;
+			fill_rect(sf, UI_TOP_W - 6, RC_GRID_Y, 3, h, RGB(0x20, 0x20, 0x20));
+			fill_rect(sf, UI_TOP_W - 6, RC_GRID_Y + top, 3, barH, RGB(0xC0, 0xC0, 0xC0));
+		}
+	} else {
+		const char *msg = !s->rcHave || pending ? "Looking for recipes..."
+			: q[0] ? "No craftable recipe matches the search" : "Nothing you can craft with what you carry";
+		int cy = RC_GRID_Y + UI_RC_ROWS * RC_CELL / 2 - 4;
+		blend_rect(sf, RC_GRID_X, cy - 8, UI_RC_COLS * RC_CELL, 24, BLACK, 160);
+		text_center(sf, s, UI_TOP_W / 2, cy, msg, WHITE, 1, 1);
+	}
+
+	// footer: the selected recipe, the controls
+	int fy = RC_GRID_Y + UI_RC_ROWS * RC_CELL + 8;
+	if (n > 0 && s->rcSel >= 0 && s->rcSel < n) {
+		char fb[24];
+		const UiRecipe *e = &s->rc.items[s->rcSel];
+		const char *name = item_name(s, e->id, fb, sizeof(fb));
+		if (e->count > 1) snprintf(line, sizeof(line), "%s x%d", name, (int)e->count);
+		else snprintf(line, sizeof(line), "%s", name);
+		text(sf, s, RC_GRID_X, fy, line, yellow, 1, 1);
+	} else if (n == 0 && s->rcHave && !pending) {
+		snprintf(line, sizeof(line), "0 recipes");
+		text(sf, s, RC_GRID_X, fy, line, grey, 1, 1);
+	}
+	const char *hint = q[0] ? "A craft  X craft all  B clear" : "A craft  X craft all  B close";
+	text(sf, s, UI_TOP_W - RC_GRID_X - ui_text_width(s, hint, 1), fy, hint, grey, 1, 1);
 }
 
 // ---- quick-command list ----
@@ -4146,6 +4647,21 @@ int ui_build_action(uint8_t *out, uint8_t seq, const UiAction *act, const char *
 		wr16(out + 8, act->layout);
 		wr16(out + 10, act->s1);
 		wr16(out + 12, act->s2);
+		len = 14;
+		break;
+	case UI_ACT_RECIPE_SEARCH:
+		if (textLen > UI_RC_QUERY) textLen = UI_RC_QUERY;
+		out[6] = 0;
+		out[7] = (uint8_t)textLen;
+		wr16(out + 8, 0);
+		if (textLen) memcpy(out + 10, text, (size_t)textLen);
+		len = 10 + textLen;
+		break;
+	case UI_ACT_RECIPE_CRAFT:
+		out[7] = 0;
+		wr16(out + 8, act->layout);
+		wr16(out + 10, act->s1);
+		wr16(out + 12, act->item);
 		len = 14;
 		break;
 	case UI_ACT_WAYPOINT:

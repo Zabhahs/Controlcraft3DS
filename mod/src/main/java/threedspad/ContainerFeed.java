@@ -29,19 +29,20 @@ import threedspad.mixin.ContainerScreenAccess;
 
 /**
  * Mirrors an open chest, furnace, crafting table... to the 3DS touch screen (PROTOCOL.md, type 11) and carries out
- * what is done there (action 7): tap = shift-click, drag onto a slot = move, drag off the panel = throw, and for
- * chest-like containers the bulk buttons Take all / Store all / Store matching. Protocol 4 only.
+ * what is done there (action 7): tap = shift-click, drag onto a slot = move, drag onto Throw = throw, and for
+ * chest-like containers the bulk buttons Take all / Store all / Store matching. A crafting table is flagged so the
+ * 3DS offers controller crafting (RecipeFeed), whose B button closes it (op 7). Protocol 4 only.
  */
 final class ContainerFeed {
 	private static final int TYPE_CONTAINER = 11;
 	private static final int ACTION_CONTAINER = 7;
-	private static final int OP_QUICK = 1, OP_MOVE = 2, OP_THROW = 3, OP_TAKE_ALL = 4, OP_STORE_ALL = 5, OP_STORE_MATCHING = 6;
+	private static final int OP_QUICK = 1, OP_MOVE = 2, OP_THROW = 3, OP_TAKE_ALL = 4, OP_STORE_ALL = 5, OP_STORE_MATCHING = 6, OP_CLOSE = 7;
 	private static final int MAX_SLOTS = 128, MAX_TITLE = 40, SLOTS_PER_PACKET = 100;
 
 	private final Link link;
 	private AbstractContainerScreen<?> screen;  // what `slots` was built from
 	private final List<Slot> slots = new ArrayList<>();
-	private boolean storage;
+	private boolean storage, crafting;
 	private byte[] lastBlob = new byte[0];
 	private int rev, layout;
 	private boolean forceSend = true, repeatFull, wasOpen;
@@ -91,13 +92,14 @@ final class ContainerFeed {
 			while (end < title.length && title[end] != 0) end++;
 			title = Arrays.copyOf(title, end);
 			storage = isStorage(menu);
+			crafting = RecipeFeed.handles(menu);
 		}
 		screen = acs;
 
 		// Everything the 3DS will see, as one blob; the layout is what decides where taps land.
 		ByteBuffer blob = ByteBuffer.allocate(8 + title.length + slots.size() * 9).order(ByteOrder.LITTLE_ENDIAN);
 		ByteBuffer shape = ByteBuffer.allocate(16 + slots.size() * 4).order(ByteOrder.LITTLE_ENDIAN);
-		blob.putShort((short) w).putShort((short) h).put((byte) (storage ? 1 : 0)).put(title);
+		blob.putShort((short) w).putShort((short) h).put((byte) ((storage ? 1 : 0) | (crafting ? 2 : 0))).put(title);
 		shape.putInt(open ? acs.getMenu().containerId : -1).putInt(open ? System.identityHashCode(acs) : 0).putShort((short) w).putShort((short) h);
 		int slotsAt = blob.position();
 		for (Slot slot : slots) {
@@ -147,7 +149,7 @@ final class ContainerFeed {
 			int count = Math.min(SLOTS_PER_PACKET, sendable - index);
 			ByteBuffer out = ByteBuffer.allocate(13 + title.length + Math.max(count, 0) * 9).order(ByteOrder.LITTLE_ENDIAN);
 			out.putShort((short) rev).putShort((short) layout);
-			out.put((byte) ((open ? 1 : 0) | (open && storage ? 2 : 0)));
+			out.put((byte) ((open ? 1 : 0) | (open && storage ? 2 : 0) | (open && crafting ? 4 : 0)));
 			out.putShort((short) w).putShort((short) h);
 			out.put((byte) (open ? total : 0)).put((byte) index).put((byte) Math.max(count, 0));
 			out.put((byte) title.length).put(title);
@@ -203,6 +205,7 @@ final class ContainerFeed {
 					if (move) mc.gameMode.handleContainerInput(id, s.index, 0, ContainerInput.QUICK_MOVE, player);
 				}
 			}
+			case OP_CLOSE -> player.closeContainer();
 			default -> { }
 		}
 	}

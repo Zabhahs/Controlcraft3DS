@@ -11,6 +11,12 @@ the PC learns the 3DS's version from byte 22 of its input packet (absent = 3),
 the 3DS learns the PC's from the hello. A side talking to a version 3 peer
 uses the version 3 formats described here and sends none of the additions.
 
+Controller crafting (container flag bit2, recipes type 16, container op 7,
+actions 9 and 10) was added later without a version change: a 3DS app that
+predates it ignores the flag and the unknown packet type, and a 3DS only
+sends the new actions after the flag and the recipes came from a mod that
+knows them.
+
 All traffic is UDP. The 3DS listens on port **8889**. The PC side (the Minecraft
 mod, or the fallback PowerShell script) sends from any port; the 3DS replies
 to the source address of the hello it accepted, always from port 8889 (the mod
@@ -185,13 +191,17 @@ waypoints on, LED "all", dim after 30 s, off after 60 s, no commands.
 | --- | --- |
 | 2 | rev (u16): changes whenever anything changes |
 | 2 | layout (u16): changes when the set of slots or their places change. Echoed in action 7 |
-| 1 | flags: bit0 = a container is open (if clear, total is 0); bit1 = storage (chest, shulker box, hopper, dispenser): the 3DS shows "Take all", "Store all" and "Store same" |
+| 1 | flags: bit0 = a container is open (if clear, total is 0); bit1 = storage (chest, shulker box, hopper, dispenser): the 3DS shows "Take all", "Store all" and "Store same"; bit2 = a crafting table: RECIPES (type 13) follow and the 3DS offers controller crafting |
 | 2+2 | width, height (u16) of the container's GUI image, in GUI pixels |
 | 1 | total number of slots (0-128) |
 | 1 | index of the first slot in this packet |
 | 1 | number of slots in this packet (at most 100) |
 | 1 + n | title length (0-40) and title, ASCII |
 | count x 9 | each slot: x, y (i16, GUI pixels inside the image, top-left of the 16x16 item), item id (u16, 0 = empty), count, damage bar (0 = none, else 1-255 = fraction left), flags: bit0 = enchanted, bit1 = a player-inventory slot |
+
+The 3DS lays the slots out to fill its bottom screen: it keeps their
+arrangement, squeezes empty bands between groups of rows and scales the
+grid, so the GUI image size and slot positions only describe the shape.
 
 **type 12 - WAYPOINTS** (version 4, only with Xaero's Minimap installed and waypoints on; the 32 nearest of those Xaero's minimap shows, chosen by its own settings: the current set or all sets, deathpoints, its maximum distance, none at all with "waypoints on minimap" off; every second on change and every 10 s)
 | bytes | field |
@@ -231,6 +241,26 @@ The entities Xaero's radar shows (its categories, height limits, entity
 counts, invisibility and server rules already applied), players first, then
 the nearest others. Players are drawn like STATE players (name, and an arrow
 at the edge when off the map); the others as small dots, only when on the map.
+
+**type 16 - RECIPES** (version 4, crafting table only: container flag bit2; at once on change and every 500 ms while the table is open, then "closed" three times. The 3DS drops the list after 2 s without one)
+| bytes | field |
+| --- | --- |
+| 2 | rev (u16): changes whenever the list or the search changes. Echoed in action 10 |
+| 1 | flags: bit0 = a crafting table is open (if clear, count and search are 0) |
+| 1 | count (0-200) |
+| 1 + n | search length (0-32) and the search the list is filtered with, ASCII: the last action 9 text as received, so the 3DS can tell when its search has been applied. Empty when the table opens |
+| count x 4 | each: result item id (u16), result count, flags (bit0 = enchanted) |
+
+The list holds the recipes of the player's recipe book that fit the 3x3 grid
+and can be crafted right now from the inventory and the grid, in recipe-book
+order, whose result's name (or item id, `_` for spaces) contains the search,
+case ignored. While a list is shown the 3DS draws it as a grid on the top
+screen and takes the circle pad, D-pad, A, B and X for itself: they move the
+selection, A and X send action 10, B sends action 9 with an empty search, or
+(no search) action 7 op 7. Those buttons are left out of its input packets
+while the list is shown, and a button still held when it closes is reported
+again only from its next press. The bottom screen's magnifier opens the
+system keyboard; OK sends action 9.
 
 ## 3DS -> PC
 
@@ -304,10 +334,24 @@ Version 4 adds:
 
 | action | a | b | then |
 | --- | --- | --- | --- |
-| 7 = container gesture | op | 0 | layout (u16), slot s1 (u16), slot s2 (u16); slots are indexes into the CONTAINER list. op 1 = quick move s1 (a tap); 2 = move s1 onto s2, swapping if s2 holds something else (a drag); 3 = throw the stack in s1 (dragged off the panel); 4 = take all (container to player); 5 = store all (player's main inventory, not the hotbar, to container); 6 = store the items the container already holds. 14 bytes |
+| 7 = container gesture | op | 0 | layout (u16), slot s1 (u16), slot s2 (u16); slots are indexes into the CONTAINER list. op 1 = quick move s1 (a tap); 2 = move s1 onto s2, swapping if s2 holds something else (a drag); 3 = throw the stack in s1 (dragged onto "Throw"); 4 = take all (container to player); 5 = store all (player's main inventory, not the hotbar, to container); 6 = store the items the container already holds; 7 = close the container (B at a crafting table with no search). 14 bytes |
 | 8 = make a waypoint | 0 | name length (0-32) | u16 0, X (i32, blocks), Z (i32), then the name (UTF-8). Sent after a press and hold of 0.6 s on a bottom-screen map and the keyboard (prefilled "Waypoint") closing with OK. The PC puts it at the surface height there, in Xaero's current waypoint set |
 
 The PC ignores a container action whose layout is not the current one.
+
+Controller crafting (crafting table open, see type 16):
+
+| action | a | b | then |
+| --- | --- | --- | --- |
+| 9 = search the recipes | 0 | text length (0-32) | u16 0, then the text (printable ASCII). Empty = no search. The PC filters the next RECIPES with it and echoes it |
+| 10 = craft a recipe | 0 = one (A), 1 = as many as the inventory allows (X) | 0 | the RECIPES rev (u16), the recipe's index in that list (u16), its result item id (u16). 14 bytes |
+
+The PC ignores action 10 unless rev is the current one, the index is in the
+list and holds that item, and nothing is carried on the cursor. It crafts
+through the vanilla recipe book: a "place recipe" request for that recipe
+(the server moves the ingredients into the grid, one set or as many as fit),
+then a shift-click on the result slot, which puts what was made in the
+inventory.
 
 ### Find `3DSF` (4 bytes, just the magic; version 4)
 
